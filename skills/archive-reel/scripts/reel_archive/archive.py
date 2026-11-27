@@ -57,10 +57,13 @@ def lock(path):
 
 
 def _is_archive(path, scope):
-    if path.is_symlink() or not path.is_dir():
-        return False
-    marker = path / MARKER
-    if not marker.is_file() or marker.is_symlink():
+    try:
+        if path.is_symlink() or not path.is_dir():
+            return False
+        marker = path / MARKER
+        if not marker.is_file() or marker.is_symlink():
+            return False
+    except PermissionError:
         return False
     record = read_json(marker)
     return record == {"version": 1, "scope": scope}
@@ -75,16 +78,15 @@ def _pick(parent, scope, name, preferred):
             return preferred
         if name is None:
             raise ValueError("The selected archive was moved or is unavailable. Restore it or select its scope and folder explicitly.")
-    if scope == "project":
+    found = []
+    if parent.is_dir():
         found = sorted(p for p in parent.iterdir() if not p.name.startswith(".") and _is_archive(p, scope))
-    else:
-        found = [parent / DEFAULT_NAME] if _is_archive(parent / DEFAULT_NAME, scope) else []
     if len(found) == 1:
         return found[0]
     if found:
         if name and parent / name in found:
             return parent / name
-        raise Choice("archive_name", "Which existing project archive should this project use?", [p.name for p in found])
+        raise Choice("archive_name", "Which existing archive should this project use?", [p.name for p in found])
     if name is None:
         raise Choice("archive_name", "What should we call the new archive folder?",
                      [DEFAULT_NAME, "Enter a different name"], scope=scope)
@@ -104,12 +106,11 @@ def select_archive(project, scope=None, name=None):
     if not project.is_dir():
         raise ValueError("Project must be an existing directory.")
     config = project / PROJECT_CONFIG
-    saved = read_json(config, {})
-    scope = scope or saved.get("scope")
-    if scope not in ("project", "shared"):
-        raise Choice("archive_scope", "Which archive should this project use?", ["project", "shared"])
     with lock(project / ".reel-archive.lock"):
         saved = read_json(config, {})
+        scope = scope or saved.get("scope")
+        if scope not in ("project", "shared"):
+            raise Choice("archive_scope", "Which archive should this project use?", ["project", "shared"])
         if scope == "project":
             # A project selection never loads the shared archive registry.
             preferred = Path(saved["path"]) if saved.get("scope") == scope else None
@@ -123,7 +124,7 @@ def select_archive(project, scope=None, name=None):
             with lock(settings / ".shared.lock"):
                 registry = settings / "shared.json"
                 shared = read_json(registry, {})
-                registered = shared.get("path") or (saved.get("path") if saved.get("scope") == scope else None)
+                registered = (saved.get("path") if saved.get("scope") == scope else None) or shared.get("path")
                 parent = Path(os.environ.get("REEL_ARCHIVE_SHARED_PARENT") or Path.home()).expanduser().resolve()
                 root = _pick(parent, scope, name, Path(registered) if registered else None)
                 if shared.get("path") != str(root):
@@ -134,13 +135,25 @@ def select_archive(project, scope=None, name=None):
         return root
 
 
+def _collision_name(shortcode):
+    # Hex encodes case-sensitive Instagram identity even on a case-folding volume.
+    return shortcode + "~" + shortcode.encode("ascii").hex()
+
+
+def _exact(path):
+    if path.is_symlink() or not path.is_dir():
+        return False
+    return any(entry.name == path.name for entry in path.parent.iterdir())
+
+
 def locate(root, shortcode):
     matches = []
     for owner in root.iterdir():
         if (owner.name == "unknown-author" or owner.name.startswith("@")) and not owner.is_symlink():
-            path = owner / shortcode
-            if path.is_dir() and not path.is_symlink():
-                matches.append(path)
+            for name in (shortcode, _collision_name(shortcode)):
+                path = owner / name
+                if _exact(path):
+                    matches.append(path)
     if len(matches) > 1:
         raise ValueError(f"Multiple folders contain {shortcode}. Resolve the duplicate in this archive.")
     return matches[0] if matches else None
@@ -158,9 +171,13 @@ def place(root, shortcode, existing, author):
         raise ValueError("The author folder must be inside the selected archive.")
     parent.mkdir(exist_ok=True)
     target = parent / shortcode
+    if target.exists() and not _exact(target):
+        target = parent / _collision_name(shortcode)
     if target.is_symlink():
         raise ValueError("The Reel folder must be inside the selected archive.")
     if existing and existing != target:
+        if existing.parent == parent:
+            return existing
         existing.rename(target)
     else:
         target.mkdir(exist_ok=True)

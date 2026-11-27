@@ -9,8 +9,8 @@ from pathlib import Path
 from . import source
 from .archive import Choice, locate, lock, place, read_json, write_json, write_text
 from .report import card
-from .speech import transcribe
-from .visual import visual
+from .speech import DEFAULT_MODEL, DEFAULT_REVISION, transcribe
+from .visual import visual, visual_key
 
 METRICS = ("views", "plays", "likes", "comments", "shares", "reposts", "saves")
 SPEECH_DONE = {"complete", "no_audio_track", "no_speech_detected", "audio_removed_by_instagram"}
@@ -38,17 +38,31 @@ def stage(folder, name, key, complete_states, build):
             shutil.rmtree(previous)
         else:
             previous.rename(target)
-    receipt = read_json(target / "stage.json", {})
-    if (receipt.get("key") == key and receipt.get("status") in complete_states
-            and receipt.get("files") == _bundle_files(target)):
+    try:
+        receipt = read_json(target / "stage.json", {})
+    except ValueError:
+        receipt = {}
+    if not isinstance(receipt, dict) or not isinstance(receipt.get("key"), list):
+        receipt = {}
+    intact = bool(receipt) and receipt.get("files") == _bundle_files(target)
+    healthy = intact and receipt.get("status") in complete_states
+    waiting = receipt.get("status") == "partial" and receipt.get("retryable") is False
+    if intact and receipt.get("key") == key and (healthy or waiting):
         return receipt
     with tempfile.TemporaryDirectory(dir=folder, prefix=f".{name}-") as work:
         pending = Path(work) / name
         pending.mkdir()
         try:
-            result = build(pending)
+            same_media = receipt.get("key", [])[:2] == key[:2]
+            result = build(pending, target if intact and same_media else None)
         except (OSError, RuntimeError, ValueError) as error:
             result = {"status": "failed", "notes": [str(error)]}
+        if healthy and same_media and result["status"] not in complete_states:
+            # A failed override must not erase a usable artifact for the same media.
+            return {**receipt, "last_attempt": {"key": key, "status": result["status"]},
+                    "notes": [*receipt.get("notes", []), result.get("detail") or
+                              "; ".join(result.get("notes", [])) or "Reprocessing failed.",
+                              "Using the previous completed stage."]}
         result.update(key=key, directory=name, files=_bundle_files(pending))
         write_json(pending / "stage.json", result)
         if target.exists():
@@ -87,7 +101,7 @@ def process(root, args):
     code, url = source.canonical(args.url)
     locks = root / ".locks"
     locks.mkdir(exist_ok=True)
-    with lock(locks / (code + ".lock")):
+    with lock(locks / (code.lower() + ".lock")):
         return _process(root, code, url, args)
 
 
@@ -141,16 +155,29 @@ def _process(root, code, url, args):
             if issue:
                 observation["reason"] = issue.kind
             history.append(observation)
-        write_json(folder / "publication.json", {"metadata": metadata, "media": stored})
+        write_json(folder / "publication.json", {"shortcode": code, "metadata": metadata, "media": stored})
         write_json(folder / "statistics.json", history)
 
     media_key = stored["sha256"]
-    visuals = stage(folder, "visual", [1, media_key, args.ocr_language], {"complete"},
-                    lambda out: visual(media, out, stored["duration"], args.ocr_language))
+    try:
+        last = read_json(folder / "manifest.json", {})
+    except ValueError:
+        last = {}
+    saved_settings = last.get("settings", {}) if isinstance(last, dict) else {}
+    languages = args.ocr_language or saved_settings.get("ocr_language") or "auto"
+    model = args.model or saved_settings.get("model") or DEFAULT_MODEL
+    visuals = stage(folder, "visual", [2, media_key, visual_key(languages)], {"complete"},
+                    lambda out, prev: visual(media, out, stored["duration"], languages, previous=prev))
     removed = bool(metadata.get("audio_removed"))
-    speech = stage(folder, "speech", [1, media_key, args.model, removed], SPEECH_DONE,
-                   lambda out: transcribe(media, out, args.model, stored["has_audio"], removed))
+    model_version = DEFAULT_REVISION if model == DEFAULT_MODEL else None
+    if Path(model).expanduser().is_dir():
+        model_version = [[p.name, p.stat().st_size, p.stat().st_mtime_ns]
+                         for p in sorted(Path(model).expanduser().glob("*"))
+                         if p.is_file() and p.suffix in {".json", ".safetensors", ".model"}]
+    speech = stage(folder, "speech", [2, media_key, model, model_version, removed], SPEECH_DONE,
+                   lambda out, prev: transcribe(media, out, model, stored["has_audio"], removed))
     partial = visuals["status"] != "complete" or speech["status"] not in SPEECH_DONE
+    partial = partial or "last_attempt" in visuals or "last_attempt" in speech
     if history[-1]["status"] != "retrieved":
         partial = True
         if not notes:
@@ -162,8 +189,10 @@ def _process(root, code, url, args):
     manifest = {"schema_version": 1, "shortcode": code, "source_url": url,
                 "status": "partial" if partial else "complete", "updated_at": now(),
                 "metadata": metadata, "media": stored, "statistics": "statistics.json",
+                "settings": {"ocr_language": languages, "model": model},
                 "visual": visuals, "speech": speech, "notes": notes}
     write_json(folder / "manifest.json", manifest)
     write_text(folder / "index.md", card(manifest, history))
     return {"status": manifest["status"], "shortcode": code, "card": str(folder / "index.md"),
-            "manifest": str(folder / "manifest.json"), "speech": speech["status"], "visual": visuals["status"]}
+            "manifest": str(folder / "manifest.json"), "speech": speech["status"], "visual": visuals["status"],
+            "statistics_status": history[-1].get("reason") or history[-1]["status"]}

@@ -16,6 +16,7 @@ Read the JSON receipt. Pass any choices already made in the user's request. Othe
 - `archive_scope` — offer **Project archive** or **Shared archive** and pass the answer with `--scope`. Respect the selected boundary for all lookups.
 - `archive_name` — when creating an archive, offer **Use video_archive** or **Enter a different name**. When the receipt lists existing archives, present those names. Pass `--name` and retain the selected scope.
 - `statistics` — show the saved counts, unavailable fields and observation time. Offer **Use saved statistics** or **Fetch latest statistics** and pass `--stats saved` or `--stats refresh`.
-- `login_required` — explain the access limit. Offer to retry using a cookies file explicitly supplied by the user or to process their local copy of the Reel. See [access and recovery](references/archive.md).
+
+For an `error` with kind `login_required`, explain the access limit. Offer to retry using a cookies file explicitly supplied by the user or to process their local copy of the Reel. A partial receipt can also report `statistics_status: login_required` for its measurement. See [access and recovery](references/archive.md).
 
 For `complete` or `partial`, open the returned `card`. Give the user a link to it and mention missing outputs that affect the request. Keep the original language of speech, post captions and screen text. For downstream processing, use the returned `manifest`.

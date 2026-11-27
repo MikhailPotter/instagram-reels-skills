@@ -53,6 +53,26 @@ class VisualEvidenceTests(unittest.TestCase):
         self.media = self.root/"clip.mp4"
         self.out = self.root/"stage"
 
+    def test_small_changing_interface_labels_stay_out_of_screen_subtitles(self):
+        lines = [
+            dict(text=text, start=start, end=start+0.2, bbox=[0.3, 0.7, 0.6, 0.71], confidence=90)
+            for text, start in [("Pull requests 11", 0), ("Pull requests 12", 0.2)]
+        ]
+        stage._classify(lines)
+        self.assertEqual([line["kind"] for line in lines], ["other_text", "other_text"])
+
+    def test_keyframe_budget_keeps_opening_and_ending_amid_dense_changes(self):
+        samples, segments = [], []
+        for i in range(225):
+            image = self.root / f"{i*200:012d}.jpg"
+            image.with_suffix(".ppm").write_bytes(bytes([i % 2 * 255]) * (stage.THUMB_SIZE**2 * 3))
+            samples.append(image)
+            segments.append(dict(text=f"Price {i}", start=i/5, end=(i+1)/5,
+                                 kind="other_text", bbox=[0.2, 0.4, 0.6, 0.45], confidence=90))
+        frames = stage._select(samples, segments)
+        self.assertLessEqual(len(frames), 31)
+        self.assertEqual((frames[0][0], frames[-1][0]), (0, 44.8))
+
     def make_clip(self, source, extra=()):
         command("ffmpeg", "-v", "error", "-f", "lavfi", "-i", source, *extra,
                 "-c:v", "mpeg4", "-g", "200", "-q:v", "3", self.media)
@@ -61,6 +81,8 @@ class VisualEvidenceTests(unittest.TestCase):
         self.make_clip("color=c=red:s=180x320:r=10:d=0.1")
         result = stage.visual(self.media, self.out, 0.1, "missing_model")
         self.assertEqual(result["status"], "partial")
+        self.assertEqual(result["screen_status"], "unavailable")
+        self.assertFalse(result["retryable"])
         self.assertTrue(result["notes"])
         self.assertEqual(len(result["frames"]), 1)
         frame = result["frames"][0]
@@ -111,11 +133,102 @@ class VisualEvidenceTests(unittest.TestCase):
         output = "Available languages\nosd\nequ\nsnum\neng\nrus\ndeu\nfra\n"
         with mock.patch.object(stage.shutil, "which", return_value="/usr/bin/tesseract"), \
              mock.patch.object(stage, "_run", return_value=output):
-            notes = []
-            self.assertEqual(stage._languages("auto", notes), "eng+rus+deu")
-            self.assertEqual(notes, [])
-            self.assertEqual(stage._languages("eng+absent", notes), "eng")
+            self.assertEqual(stage.visual_key("auto")["languages"], "eng+rus+deu")
+            setting, notes = stage._language_settings("eng+absent")
+            self.assertEqual(setting["languages"], "eng")
+            self.assertEqual(setting["readiness"], "partial")
             self.assertIn("absent", notes[0])
+
+    def test_key_changes_when_a_model_is_installed(self):
+        packs = ["eng"]
+        def query(args):
+            if "--version" in args:
+                return "Tesseract test version"
+            return "Available languages\n" + "\n".join(packs)
+        with mock.patch.object(stage.shutil, "which", return_value="tesseract"), \
+             mock.patch.object(stage, "_run", side_effect=query):
+            explicit = stage.visual_key("eng+rus")
+            automatic = stage.visual_key("auto")
+            packs.append("rus")
+            self.assertNotEqual(explicit, stage.visual_key("eng+rus"))
+            self.assertNotEqual(automatic, stage.visual_key("auto"))
+            self.assertEqual(stage.visual_key("eng+rus")["readiness"], "ready")
+
+    def test_retry_recognizes_only_failed_images_and_reuses_sheet(self):
+        self.make_clip("testsrc2=s=180x320:r=10:d=1.2")
+        settings = {"languages": "eng", "readiness": "ready", "engine_version": "test"}
+        failed = {"000000000400", "000000000800"}
+        def flaky_ocr(path, lang):
+            if path.stem in failed:
+                raise RuntimeError("OCR interrupted")
+            return []
+        with mock.patch.object(stage, "_language_settings", return_value=(settings, [])), \
+             mock.patch.object(stage, "_ocr", side_effect=flaky_ocr):
+            first = stage.visual(self.media, self.out, 1.2, "eng")
+        self.assertEqual(first["screen_status"], "partial")
+        self.assertTrue(first["retryable"])
+        before = {p.relative_to(self.out): p.stat().st_mtime_ns for p in self.out.rglob("*") if p.is_file()}
+        retry = self.root/"retry"
+        with mock.patch.object(stage, "_language_settings", return_value=(settings, [])), \
+             mock.patch.object(stage, "_extract", side_effect=AssertionError("unexpected decode")), \
+             mock.patch.object(stage, "_sheet", side_effect=AssertionError("unexpected contact sheet")), \
+             mock.patch.object(stage, "_ocr", return_value=[]) as recognize:
+            recovered = stage.visual(self.media, retry, 1.2, "eng", previous=self.out)
+        self.assertEqual({c.args[0].stem for c in recognize.call_args_list}, failed)
+        self.assertEqual(recovered["screen_status"], "no_captions_detected")
+        self.assertEqual(recovered["status"], "complete")
+        self.assertFalse(recovered["retryable"])
+        self.assertFalse((retry/stage.CACHE_DIR).exists())
+        self.assertEqual(first["frames"], recovered["frames"])
+        for name in ["contact-sheet.jpg", *(f["file"] for f in first["frames"])]:
+            self.assertEqual((self.out/name).stat().st_mtime_ns, (retry/name).stat().st_mtime_ns)
+        self.assertEqual(before, {p.relative_to(self.out): p.stat().st_mtime_ns
+                                  for p in self.out.rglob("*") if p.is_file()})
+
+    def test_installing_missing_language_reuses_samples_and_updates_caption_artifacts(self):
+        self.make_clip("color=c=blue:s=180x320:r=10:d=1")
+        new = {"languages": "rus", "engine_version": "test", "readiness": "ready"}
+        before = stage.visual(self.media, self.out, 1, "not_installed")
+        self.assertFalse(before["retryable"])
+        line = {"text": "Теперь всё работает", "bbox": [.25, .7, .74, .78], "confidence": 99}
+        retry = self.root/"after-install"
+        with mock.patch.object(stage, "_language_settings", return_value=(new, [])), \
+             mock.patch.object(stage, "_extract", side_effect=AssertionError("unexpected decode")), \
+             mock.patch.object(stage, "_sheet", side_effect=AssertionError("unexpected contact sheet")), \
+             mock.patch.object(stage, "_ocr", return_value=[line]):
+            after = stage.visual(self.media, retry, 1, "rus", previous=self.out)
+        self.assertEqual(after["screen_status"], "complete")
+        self.assertIn(line["text"], (retry/after["screen_captions"]).read_text())
+        self.assertEqual(json.loads((retry/after["on_screen_text"]).read_text())["languages_used"], "rus")
+
+    def test_new_text_evidence_rebuilds_changed_sheet(self):
+        self.make_clip("color=c=gray:s=180x320:r=10:d=1",
+                       ["-vf", "drawbox=x=30:y=35:w=12:h=12:color=black:t=fill:enable='between(t,0.35,0.55)'"])
+        before = stage.visual(self.media, self.out, 1, "missing")
+        self.assertEqual(len(before["frames"]), 2)
+        def recognize(path, lang):
+            if path.stem == "000000000400":
+                return [{"text": "$19", "bbox": [.1, .1, .2, .2], "confidence": 99}]
+            return []
+        settings = {"languages": "eng", "readiness": "ready"}
+        retry = self.root/"with-text"
+        with mock.patch.object(stage, "_language_settings", return_value=(settings, [])), \
+             mock.patch.object(stage, "_extract", side_effect=AssertionError("unexpected decode")), \
+             mock.patch.object(stage, "_sheet", wraps=stage._sheet) as sheet, \
+             mock.patch.object(stage, "_ocr", side_effect=recognize):
+            after = stage.visual(self.media, retry, 1, "eng", previous=self.out)
+        sheet.assert_called_once()
+        self.assertIn(0.4, [f["time"] for f in after["frames"]])
+        self.assertNotEqual((retry/"contact-sheet.jpg").read_bytes(), (self.out/"contact-sheet.jpg").read_bytes())
+
+    def test_corrupt_cached_sample_triggers_a_new_decode(self):
+        self.make_clip("color=c=gray:s=160x160:r=10:d=0.4")
+        stage.visual(self.media, self.out, 0.4, "missing")
+        next((self.out/stage.CACHE_DIR/"samples").glob("*.jpg")).write_bytes(b"broken")
+        with mock.patch.object(stage, "_extract", wraps=stage._extract) as extraction:
+            replay = stage.visual(self.media, self.root/"repaired", 0.4, "missing", previous=self.out)
+        extraction.assert_called_once()
+        self.assertEqual(len(replay["frames"]), 2)
 
     @unittest.skipUnless(shutil.which("pdftoppm") and shutil.which("tesseract"), "requires pdftoppm and OCR")
     def test_short_midshot_offer_and_separate_subtitle_track(self):

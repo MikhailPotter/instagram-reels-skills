@@ -141,13 +141,16 @@ def _record(info):
             if handle and handle.lower() not in seen:
                 seen.add(handle.lower())
                 coauthors.append(handle)
+    # yt-dlp's has_audio describes stream availability. Removal requires a platform flag.
+    removal_flags = [info[key] for key in ("audio_removed", "is_audio_removed")
+                     if isinstance(info.get(key), bool)]
     return {
         "metadata": {
             "author": author,
             "coauthors": coauthors,
             "caption": info.get("description") if isinstance(info.get("description"), str) else None,
             "published_at": _publication_date(info),
-            "audio_removed": info.get("audio_removed") is True or info.get("is_audio_removed") is True,
+            "audio_removed": any(removal_flags) if removal_flags else None,
         },
         "metrics": {
             "views": _count(info.get("view_count"), info.get("video_view_count")),

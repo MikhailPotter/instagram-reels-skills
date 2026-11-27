@@ -63,6 +63,13 @@ class ArchiveChoiceTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             archive.select_archive(self.project, "project", "../escape")
 
+    def test_shared_archive_recovers_custom_name_without_registry(self):
+        shared = archive.select_archive(self.project, "shared", "saved reels")
+        (self.home / "settings/instagram-reels-skills/shared.json").unlink()
+        second = self.home / "second"
+        second.mkdir()
+        self.assertEqual(archive.select_archive(second, "shared"), shared)
+
 
 class PacketTests(unittest.TestCase):
     def setUp(self):
@@ -88,7 +95,7 @@ class PacketTests(unittest.TestCase):
                 "metrics": {"views": self.views, "likes": 0, "comments": 9}}
 
     @staticmethod
-    def fake_visual(media, out, duration, languages):
+    def fake_visual(media, out, duration, languages, *, previous=None):
         (out / "screen-captions.srt").write_text("screen")
         (out / "on-screen-text.json").write_text("{}")
         return dict(status="complete", frames=[], screen_captions="screen-captions.srt",
@@ -137,6 +144,50 @@ class PacketTests(unittest.TestCase):
         self.assertEqual(self.visual.call_count, 2)
         self.speech.assert_called_once()
         self.fetch.assert_called_once()
+
+    def test_statistics_refresh_preserves_explicit_processing_choices(self):
+        self.args.ocr_language, self.args.model = "eng", "custom-model"
+        self.run_item()
+        self.args.ocr_language = self.args.model = None
+        self.args.stats = "refresh"
+        folder = Path(self.run_item()["card"]).parent
+        result = json.loads((folder / "manifest.json").read_text())
+        self.assertEqual(result["settings"], {"ocr_language": "eng", "model": "custom-model"})
+        self.visual.assert_called_once()
+        self.speech.assert_called_once()
+
+    def test_failed_new_model_keeps_last_successful_transcript(self):
+        folder = Path(self.run_item()["card"]).parent
+        self.args.stats, self.args.model = "saved", "missing-model"
+        self.speech.side_effect = lambda *args: dict(status="unavailable", detail="Weights missing.")
+        self.assertEqual(self.run_item()["status"], "partial")
+        result = json.loads((folder / "manifest.json").read_text())["speech"]
+        self.assertEqual(result["last_attempt"]["status"], "unavailable")
+        self.assertEqual((folder / "speech/speech.srt").read_text(), "speech")
+        self.assertEqual(result["model"], DEFAULT_MODEL)
+
+    def test_missing_audio_removal_flag_preserves_earlier_evidence(self):
+        self.assertTrue(pipeline._merge({"audio_removed": True}, {"audio_removed": None})["audio_removed"])
+        self.assertFalse(pipeline._merge({"audio_removed": True}, {"audio_removed": False})["audio_removed"])
+
+    def test_rebuilds_corrupted_generated_receipt(self):
+        folder = Path(self.run_item()["card"]).parent
+        (folder / "visual/stage.json").write_text("{")
+        self.args.stats = "saved"
+        self.assertEqual(self.run_item()["status"], "complete")
+        self.assertEqual(self.visual.call_count, 2)
+        self.speech.assert_called_once()
+
+    def test_case_sensitive_shortcodes_coexist_on_casefolding_volumes(self):
+        self.author = "Example"
+        a = Path(self.run_item()["card"]).parent
+        self.args.url = self.args.url.replace("ReEl_1", "reel_1")
+        b = Path(self.run_item()["card"]).parent
+        self.assertFalse(a.samefile(b))
+        self.assertEqual(json.loads((a / "manifest.json").read_text())["shortcode"], "ReEl_1")
+        self.assertEqual(json.loads((b / "manifest.json").read_text())["shortcode"], "reel_1")
+        self.assertTrue(archive.locate(self.root, "reel_1").samefile(b))
+        self.assertTrue(archive.locate(self.root, "ReEl_1").samefile(a))
 
     def test_login_error_preserves_supplied_local_media_and_can_recover(self):
         self.fetch.side_effect = source.SourceError("login_required", "Instagram requires sign-in.")

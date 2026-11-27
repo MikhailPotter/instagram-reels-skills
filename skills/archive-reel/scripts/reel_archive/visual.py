@@ -18,6 +18,10 @@ import unicodedata
 
 SAMPLE_SECONDS = 0.2
 THUMB_SIZE = 32
+VISUAL_REVISION = 3
+SAMPLE_REVISION = 1
+OCR_REVISION = 1
+CACHE_DIR = "ocr-recovery"
 
 
 def _run(args):
@@ -67,29 +71,41 @@ def _extract(media, work):
     return samples
 
 
-def _languages(requested, notes):
+def _language_settings(requested):
+    automatic = requested.strip().lower() == "auto"
+    codes = list(dict.fromkeys(x.strip() for x in requested.split("+") if x.strip())) or ["eng"]
+    key = {"revision": VISUAL_REVISION, "requested": "auto" if automatic else "+".join(codes),
+           "languages": "", "readiness": "unavailable"}
     if not shutil.which("tesseract"):
-        notes.append("Tesseract is unavailable. Install it and retry visual processing for OCR.")
-        return ""
+        return key, ["Tesseract is unavailable. Install it and retry visual processing for OCR."]
     try:
-        available = set(_run(["tesseract", "--list-langs"]).splitlines()[1:])
+        version = _run(["tesseract", "--version"]).splitlines()
+        key["engine_version"] = version[0] if version else "unknown"
+        available = {s.strip() for s in _run(["tesseract", "--list-langs"]).splitlines()[1:]
+                     if s.strip()}
     except RuntimeError as exc:
-        notes.append(str(exc))
-        return ""
-    if requested.strip().lower() == "auto":
+        return key, [str(exc)]
+    if automatic:
         usable = available - {"osd", "equ", "snum"}
-        preferred = sorted(usable, key=lambda code: (code not in ("eng", "rus"), code))
-        if not preferred:
-            notes.append("No Tesseract text language is installed. Install language data and retry.")
-        # Loading every model on machines with dozens of installed packs can
-        # make each sample slow. An explicit list always overrides this default.
-        return "+".join(preferred[:3])
-    requested = list(dict.fromkeys(x.strip() for x in requested.split("+") if x.strip())) or ["eng"]
-    missing = [code for code in requested if code not in available]
+        key["installed"] = sorted(usable)
+        # Cap automatic OCR to keep recognition practical on systems with many packs.
+        codes = sorted(usable, key=lambda code: (code not in ("eng", "rus"), code))[:3]
+        if not codes:
+            return key, ["No Tesseract text language is installed. Install language data and retry."]
+    selected = [code for code in codes if code in available]
+    missing = [code for code in codes if code not in available]
+    key["languages"] = "+".join(selected)
     if missing:
-        notes.append(f"Tesseract language data unavailable for {', '.join(missing)}. "
-                     "Install the missing data and retry visual processing.")
-    return "+".join(code for code in requested if code in available)
+        key["readiness"] = "partial" if selected else "unavailable"
+        return key, [f"Tesseract language data unavailable for {', '.join(missing)}. "
+                     "Install the missing data and retry visual processing."]
+    key["readiness"] = "ready"
+    return key, []
+
+
+def visual_key(languages: str) -> dict:
+    """Return current OCR readiness, selected language packs and processing revision."""
+    return _language_settings(languages)[0]
 
 
 def _ocr(path, languages):
@@ -159,7 +175,11 @@ def _classify(segments):
     for line in segments:
         text = line["text"]
         x, y = _center(line)
-        if (not 0.30 <= y <= 0.92 or not 0.25 <= x <= 0.75 or
+        height = line["bbox"][3] - line["bbox"][1]
+        # Tiny moving interface labels frequently occupy the subtitle band in
+        # screen recordings. Keep them in the OCR evidence, outside the SRT.
+        if (height < 0.021 or line["confidence"] < 67 or
+                not 0.35 <= y <= 0.92 or not 0.25 <= x <= 0.75 or
                 not any(c.isalpha() for c in text) or re.search(r"[@#€£¥$₽₹]|https?://", text) or
                 _key(text) in ui_words):
             continue
@@ -232,10 +252,15 @@ def _change(first, second):
 
 
 def _select(samples, segments):
-    changes = set()
+    changes = {}
     for line in segments:
-        if line["kind"] == "other_text" and (line["confidence"] >= 70 or line["end"]-line["start"] > 0.25):
-            changes.update((line["start"], line["end"]))
+        height = line["bbox"][3] - line["bbox"][1]
+        text = line["text"]
+        if (line["kind"] == "other_text" and height >= 0.017 and line["confidence"] >= 70
+                and any(c.isalnum() for c in text)):
+            # A short price, time or score can matter even within a steady shot.
+            weight = 2 + min(height * 12, 1) + (1 if any(c.isdigit() for c in text) else 0)
+            changes[line["start"]] = max(changes.get(line["start"], 0), weight)
     selected = []
     previous = anchor = None
     anchor_time = 0
@@ -265,12 +290,33 @@ def _select(samples, segments):
             selected.append((stamp, path, ". ".join(reasons)))
             anchor, anchor_time = rgb, stamp
         previous = rgb
-    return selected
+    duration = selected[-1][0] - selected[0][0]
+    limit = min(48, max(12, math.ceil(duration / 2) + 8))
+    if len(selected) <= limit or duration <= 0:
+        return selected
+    # Allocate the card's frame budget across the whole video. The OCR and
+    # subtitle timelines retain their original sampling density.
+    slots = {}
+    for frame in selected[1:-1]:
+        stamp, _, reason = frame
+        slot = min(limit-3, int((stamp-selected[0][0])/duration*(limit-2)))
+        strength = (5 if "Scene change" in reason else 0) + changes.get(stamp, 0)
+        if "Within-shot visual change" in reason:
+            strength += 1
+        middle = selected[0][0] + (slot+0.5)*duration/(limit-2)
+        priority = (strength, -abs(stamp-middle))
+        if slot not in slots or slots[slot][0] < priority:
+            slots[slot] = (priority, frame)
+    return [selected[0], *(slots[i][1] for i in sorted(slots)), selected[-1]]
 
 
-def _sheet(out, selected, work):
-    size = min(36, len(selected))
-    indices = [round(i*(len(selected)-1)/max(1, size-1)) for i in range(size)]
+def _sheet_indices(count):
+    size = min(36, count)
+    return [round(i * (count-1) / max(1, size-1)) for i in range(size)]
+
+
+def _sheet(out, selected, work, indices):
+    size = len(indices)
     for num, idx in enumerate(indices, 1):
         shutil.copyfile(selected[idx][1], work / f"tile-{num:03d}.jpg")
     cols = min(6, math.ceil(math.sqrt(size)))
@@ -279,46 +325,128 @@ def _sheet(out, selected, work):
                f"pad=180:240:(ow-iw)/2:(oh-ih)/2,tile={cols}x{rows}:padding=3")
     _run(["ffmpeg", "-nostdin", "-v", "error", "-framerate", "1", "-i", str(work/"tile-%03d.jpg"),
           "-vf", filters, "-frames:v", "1", "-q:v", "3", "-update", "1", str(out/"contact-sheet.jpg")])
-    return indices
 
 
-def visual(media: Path, out: Path, duration: float, languages: str) -> dict:
+def _digest(path):
+    with path.open("rb") as stream:
+        return hashlib.file_digest(stream, "sha256").hexdigest()
+
+
+def _load_recovery(previous, media_hash):
+    if previous is None:
+        return {}
+    try:
+        cache_path = previous/CACHE_DIR/"cache.json"
+        receipt_path = previous/"stage.json"
+        if receipt_path.is_file():
+            receipt = json.loads(receipt_path.read_text(encoding="utf-8"))
+            expected = receipt["files"][f"{CACHE_DIR}/cache.json"]
+            if _digest(cache_path) != expected:
+                return {}
+        cache = json.loads(cache_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError, TypeError, KeyError):
+        return {}
+    if (not isinstance(cache, dict) or cache.get("media_sha256") != media_hash
+            or cache.get("sampling_revision") != SAMPLE_REVISION):
+        return {}
+    return cache
+
+
+def _cached_samples(previous, cache):
+    """Use only a complete, intact set of original presentation-time samples."""
+    records = cache.get("samples")
+    if not isinstance(records, dict) or not records:
+        return []
+    samples = []
+    try:
+        for name in sorted(records, key=int):
+            if not re.fullmatch(r"-?\d{1,18}", name):
+                return []
+            path = previous/CACHE_DIR/"samples"/(name + ".jpg")
+            if (records[name]["image"] != _digest(path) or
+                    records[name]["signature"] != _digest(path.with_suffix(".ppm"))):
+                return []
+            samples.append(path)
+    except (OSError, ValueError, KeyError, TypeError):
+        return []
+    return samples
+
+
+def _recognize(samples, records, lang, recognized):
+    # Empty lists are successful recognitions without text. Only absent hashes
+    # need another attempt. Identical images can share one recognition.
+    failed = set()
+    if lang:
+        for path in samples:
+            digest = records[path.stem]["image"]
+            if digest in recognized or digest in failed:
+                continue
+            try:
+                recognized[digest] = _ocr(path, lang)
+            except RuntimeError:
+                failed.add(digest)
+    return sum(records[p.stem]["image"] in failed for p in samples)
+
+
+def _segments(samples, records, recognized, duration):
+    segments = []
+    active = []
+    for path in samples:
+        stamp = int(path.stem)/1000
+        lines = recognized.get(records[path.stem]["image"], [])
+        active = _extend(active, lines, stamp, segments)
+    for old in active:
+        old["end"] = max(round(duration, 3), stamp + 0.001)
+    _classify(segments)
+    return segments
+
+
+def _valid_sheet(previous, cache, sheet_images):
+    if previous is None or cache.get("sheet_images") != sheet_images:
+        return False
+    try:
+        return _digest(previous/"contact-sheet.jpg") == cache.get("sheet_sha256")
+    except OSError:
+        return False
+
+
+def visual(media: Path, out: Path, duration: float, languages: str, *, previous: Path | None = None) -> dict:
     """Write visual evidence into a new stage directory; times are playback seconds.
 
-    Missing OCR languages or failed recognition runs yield partial results.
+    Partial stages retain decoded samples and successful OCR for a later retry.
+    The optional previous directory remains read-only throughout processing.
     Unreadable media and failures to generate the required images raise RuntimeError.
     """
     out.mkdir(parents=True, exist_ok=True)
-    frames_dir = out / "frames"
-    frames_dir.mkdir()
-    notes = []
-    lang = _languages(languages, notes)
+    (out / "frames").mkdir()
+    settings, notes = _language_settings(languages)
+    lang = settings["languages"]
+    recognition_key = [OCR_REVISION, settings.get("engine_version"), lang]
+    media_hash = _digest(media)
+    cache = _load_recovery(previous, media_hash)
     with tempfile.TemporaryDirectory(prefix="visual-", dir=out) as scratch:
         work = Path(scratch)
-        samples = _extract(media, work)
-        segments = []
-        active = []
-        previous_hash = None
-        lines = []
-        failures = 0
-        for path in samples:
-            stamp = int(path.stem)/1000
-            if lang:
-                digest = hashlib.sha256(path.read_bytes()).digest()
-                if digest != previous_hash:
-                    try:
-                        lines = _ocr(path, lang)
-                        previous_hash = digest
-                    except RuntimeError:
-                        failures += 1
-                        previous_hash, lines = None, []
-            active = _extend(active, lines, stamp, segments)
-        end = max(round(duration, 3), stamp + 0.001)
-        for old in active:
-            old["end"] = end
+        samples = _cached_samples(previous, cache)
+        if samples:
+            records = cache["samples"]
+        else:
+            directory = work/"samples"
+            directory.mkdir()
+            samples = _extract(media, directory)
+            records = {p.stem: {"image": _digest(p), "signature": _digest(p.with_suffix(".ppm"))}
+                       for p in samples}
+        recognized = cache.get("recognized", {}) if cache.get("recognition_key") == recognition_key else {}
+        failures = _recognize(samples, records, lang, recognized)
+        segments = _segments(samples, records, recognized, duration)
         if failures:
             notes.append(f"OCR failed on {failures} sampled frames. Retry visual processing.")
-        _classify(segments)
+        captions = _caption_srt(segments)
+        if not lang or failures == len(samples):
+            screen_status = "unavailable"
+        elif notes:
+            screen_status = "partial"
+        else:
+            screen_status = "complete" if captions else "no_captions_detected"
         evidence = {"time_unit": "seconds", "bbox_format": "normalized left, top, right, bottom",
                     "sampling_interval_seconds": SAMPLE_SECONDS, "sample_count": len(samples),
                     "timing": "First observed source frame through the next observed change. "
@@ -326,19 +454,42 @@ def visual(media: Path, out: Path, duration: float, languages: str) -> dict:
                               "Text visible only between samples may be missed.",
                     "classification": "OCR line location, word count and same-position replacements. "
                                       "Stylized text and interface labels can be misread or misclassified.",
-                    "languages_requested": languages, "languages_used": lang, "segments": segments}
+                    "languages_requested": languages, "languages_used": lang,
+                    "screen_status": screen_status, "segments": segments}
         (out/"on-screen-text.json").write_text(json.dumps(evidence, ensure_ascii=False, indent=2)+"\n",
                                               encoding="utf-8")
-        (out/"screen-captions.srt").write_text(_caption_srt(segments), encoding="utf-8")
+        (out/"screen-captions.srt").write_text(captions, encoding="utf-8")
         selected = _select(samples, segments)
         frames = []
         for i, (stamp, image, reason) in enumerate(selected, 1):
             rel = f"frames/frame-{i:04}.jpg"
-            shutil.copyfile(image, out/rel)
+            shutil.copy2(image, out/rel)
             frames.append({"time": stamp, "file": rel, "reason": reason})
-        indices = _sheet(out, selected, work)
+        indices = _sheet_indices(len(selected))
+        sheet_images = [records[selected[i][1].stem]["image"] for i in indices]
+        if _valid_sheet(previous, cache, sheet_images):
+            shutil.copy2(previous/"contact-sheet.jpg", out/"contact-sheet.jpg")
+        else:
+            _sheet(out, selected, work, indices)
+        if notes:
+            recovery = out/CACHE_DIR
+            recovery.mkdir()
+            if samples[0].parent == work/"samples":
+                (work/"samples").rename(recovery/"samples")
+            else:
+                target = recovery/"samples"
+                target.mkdir()
+                for sample in samples:
+                    shutil.copy2(sample, target/sample.name)
+                    signature = sample.with_suffix(".ppm")
+                    shutil.copy2(signature, target/signature.name)
+            recovery_data = {"media_sha256": media_hash, "sampling_revision": SAMPLE_REVISION,
+                             "samples": records, "recognition_key": recognition_key, "recognized": recognized,
+                             "sheet_images": sheet_images, "sheet_sha256": _digest(out/"contact-sheet.jpg")}
+            (recovery/"cache.json").write_text(json.dumps(recovery_data, ensure_ascii=False), encoding="utf-8")
     return {"status": "partial" if notes else "complete", "notes": notes, "frames": frames,
-            "languages": lang, "sample_count": len(samples), "sampling_interval_seconds": SAMPLE_SECONDS,
+            "screen_status": screen_status, "retryable": bool(failures), "languages": lang,
+            "sample_count": len(samples), "sampling_interval_seconds": SAMPLE_SECONDS,
             "contact_sheet_frames": [frames[i]["file"] for i in indices],
             "contact_sheet": "contact-sheet.jpg", "on_screen_text": "on-screen-text.json",
             "screen_captions": "screen-captions.srt"}

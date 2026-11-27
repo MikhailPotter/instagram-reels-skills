@@ -62,9 +62,21 @@ class DataTests(unittest.TestCase):
         self.assertEqual(metadata["coauthors"], ["Pair", "friend"])
         self.assertEqual(metadata["published_at"], "2026-09-16")
         self.assertEqual(metadata["caption"], "@not_a_collaborator")
-        self.assertFalse(metadata["audio_removed"])
+        self.assertIsNone(metadata["audio_removed"])
         self.assertIsNone(source._record({"uploader": "Alice", "uploader_id": "12"})["metadata"]["author"])
         self.assertEqual(source._record({"uploader_id": "an_old_handle"})["metadata"]["author"], "an_old_handle")
+
+    def test_audio_removal_requires_an_explicit_boolean(self):
+        cases = [
+            ({"audio_removed": True}, True), ({"is_audio_removed": True}, True),
+            ({"audio_removed": False}, False), ({"is_audio_removed": False}, False),
+            ({"audio_removed": None, "is_audio_removed": False}, False),
+            ({}, None), ({"audio_removed": None}, None), ({"audio_removed": "false"}, None),
+            ({"has_audio": False, "acodec": "none"}, None),
+        ]
+        for info, expected in cases:
+            with self.subTest(info=info):
+                self.assertIs(source._record(info)["metadata"]["audio_removed"], expected)
 
     def test_counts_keep_zero_and_never_infer_views_from_plays(self):
         metrics = source._record({"play_count": 56, "view_count": None, "comment_count": 0,

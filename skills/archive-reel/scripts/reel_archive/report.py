@@ -44,7 +44,9 @@ def card(manifest, history):
     if speech.get("language"):
         lines.append(f"- Language · {plain(speech['language'])}")
     if visual.get("screen_captions"):
-        lines += ["", f"[Screen subtitles](visual/{visual['screen_captions']}) · "
+        lines += ["", f"Screen captions · {plain(visual.get('screen_status', visual['status']))}",
+                  f"OCR languages · {plain(visual.get('languages') or 'unavailable')}", "",
+                  f"[Screen subtitles](visual/{visual['screen_captions']}) · "
                   f"[All on-screen text](visual/{visual['on_screen_text']})"]
     lines += ["", "## Key frames", ""]
     if visual.get("contact_sheet"):

@@ -9,7 +9,6 @@ from pathlib import Path
 from reel_archive.archive import Choice, select_archive
 from reel_archive.pipeline import process
 from reel_archive.source import SourceError
-from reel_archive.speech import DEFAULT_MODEL
 
 
 def main(argv=None):
@@ -21,8 +20,8 @@ def main(argv=None):
     parser.add_argument("--stats", choices=["saved", "refresh"], help="Explicit repeat-request choice")
     parser.add_argument("--cookies", type=Path, help="Explicitly supplied Instagram cookies file")
     parser.add_argument("--media", type=Path, help="User-supplied copy of this Reel if downloading is unavailable")
-    parser.add_argument("--model", default=DEFAULT_MODEL, help="Local speech model or cached model identifier")
-    parser.add_argument("--ocr-language", default="auto", help="Tesseract languages, e.g. eng+rus")
+    parser.add_argument("--model", help="Override the saved local speech model (new Reels default to Parakeet Ultra)")
+    parser.add_argument("--ocr-language", help="Override saved Tesseract languages, e.g. eng+rus (new Reels use auto)")
     args = parser.parse_args(argv)
     try:
         for field in ("cookies", "media"):

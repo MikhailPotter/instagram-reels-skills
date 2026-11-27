@@ -6,7 +6,9 @@ An archive records Reels by shortcode. Alternate URL spellings of a Reel resolve
 
 Show the saved numbers and their observation time before asking whether to refresh. A refresh appends an observation to `statistics.json`. JSON null represents an unavailable counter. The card displays it as `unavailable`. Zero is an observed count. A failed fetch has its own status and reason. Earlier observations remain available.
 
-Media and stage results are checked on reuse. A missing or changed file, a changed processing setting or an incomplete stage can trigger work on that stage. `manifest.json` describes the media, the latest stage receipts, artifact paths relative to each stage directory and notes. `index.md` is the human entry point.
+Media and stage results are checked on reuse. An ordinary repeat preserves the Reel's saved speech model and OCR setting. Pass a new explicit value to change one. A failed replacement can leave the last successful artifact in use, with the attempted setting and failure recorded in the manifest. OCR can resume from saved samples and successful readings while a visual stage is incomplete.
+
+`manifest.json` describes the media, the latest stage receipts, artifact paths relative to each stage directory and notes. `index.md` is the human entry point. Shortcodes are case-sensitive. On a case-insensitive volume a folder name can gain a suffix when another Reel differs only in letter case. Read the original shortcode from the manifest.
 
 ## Access and recovery
 
