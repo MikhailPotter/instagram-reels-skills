@@ -53,16 +53,18 @@ def stage(folder, name, key, complete_states, build):
         pending = Path(work) / name
         pending.mkdir()
         try:
-            same_media = receipt.get("key", [])[:2] == key[:2]
+            same_media = receipt.get("key", [])[1:2] == key[1:2]
             result = build(pending, target if intact and same_media else None)
         except (OSError, RuntimeError, ValueError) as error:
             result = {"status": "failed", "notes": [str(error)]}
-        if healthy and same_media and result["status"] not in complete_states:
+        preserve_partial = (intact and receipt.get("files") and receipt.get("status") == "partial"
+                            and result["status"] in {"failed", "unavailable"})
+        if same_media and (preserve_partial or (healthy and result["status"] not in complete_states)):
             # A failed override must not erase a usable artifact for the same media.
             return {**receipt, "last_attempt": {"key": key, "status": result["status"]},
                     "notes": [*receipt.get("notes", []), result.get("detail") or
                               "; ".join(result.get("notes", [])) or "Reprocessing failed.",
-                              "Using the previous completed stage."]}
+                              "Using previously saved stage artifacts."]}
         result.update(key=key, directory=name, files=_bundle_files(pending))
         write_json(pending / "stage.json", result)
         if target.exists():
@@ -163,9 +165,16 @@ def _process(root, code, url, args):
         last = read_json(folder / "manifest.json", {})
     except ValueError:
         last = {}
-    saved_settings = last.get("settings", {}) if isinstance(last, dict) else {}
-    languages = args.ocr_language or saved_settings.get("ocr_language") or "auto"
-    model = args.model or saved_settings.get("model") or DEFAULT_MODEL
+    if not isinstance(last, dict):
+        last = {}
+    saved_settings = last.get("settings", {})
+    # Initial packets stored the user's choices in the independent stage keys.
+    old_visual = last.get("visual", {}).get("key", [])
+    old_speech = last.get("speech", {}).get("key", [])
+    legacy_language = old_visual[2] if old_visual[:1] == [1] and len(old_visual) > 2 else None
+    legacy_model = old_speech[2] if old_speech[:1] == [1] and len(old_speech) > 2 else None
+    languages = args.ocr_language or saved_settings.get("ocr_language") or legacy_language or "auto"
+    model = args.model or saved_settings.get("model") or legacy_model or DEFAULT_MODEL
     visuals = stage(folder, "visual", [2, media_key, visual_key(languages)], {"complete"},
                     lambda out, prev: visual(media, out, stored["duration"], languages, previous=prev))
     removed = bool(metadata.get("audio_removed"))

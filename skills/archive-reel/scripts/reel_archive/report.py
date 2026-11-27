@@ -46,6 +46,7 @@ def card(manifest, history):
     if visual.get("screen_captions"):
         lines += ["", f"Screen captions · {plain(visual.get('screen_status', visual['status']))}",
                   f"OCR languages · {plain(visual.get('languages') or 'unavailable')}", "",
+                  "Screen subtitle candidates come from OCR. Check wording and UI labels against the frames.", "",
                   f"[Screen subtitles](visual/{visual['screen_captions']}) · "
                   f"[All on-screen text](visual/{visual['on_screen_text']})"]
     lines += ["", "## Key frames", ""]

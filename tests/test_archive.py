@@ -170,6 +170,24 @@ class PacketTests(unittest.TestCase):
         self.assertTrue(pipeline._merge({"audio_removed": True}, {"audio_removed": None})["audio_removed"])
         self.assertFalse(pipeline._merge({"audio_removed": True}, {"audio_removed": False})["audio_removed"])
 
+    def test_initial_packet_upgrade_keeps_settings_and_valid_transcript(self):
+        self.args.ocr_language, self.args.model = "eng", "older-model"
+        folder = Path(self.run_item()["card"]).parent
+        manifest = json.loads((folder / "manifest.json").read_text())
+        manifest.pop("settings")
+        sha = manifest["media"]["sha256"]
+        for name, key in (("speech", [1, sha, "older-model", False]), ("visual", [1, sha, "eng"])):
+            manifest[name]["key"] = key
+            (folder / name / "stage.json").write_text(json.dumps(manifest[name]))
+        (folder / "manifest.json").write_text(json.dumps(manifest))
+        self.speech.side_effect = lambda *args: dict(status="unavailable", detail="Weights missing.")
+        self.args.model = self.args.ocr_language = None
+        self.args.stats = "saved"
+        self.assertEqual(self.run_item()["status"], "partial")
+        updated = json.loads((folder / "manifest.json").read_text())
+        self.assertEqual(updated["settings"], {"ocr_language": "eng", "model": "older-model"})
+        self.assertEqual((folder / "speech/speech.srt").read_text(), "speech")
+
     def test_rebuilds_corrupted_generated_receipt(self):
         folder = Path(self.run_item()["card"]).parent
         (folder / "visual/stage.json").write_text("{")
@@ -177,6 +195,19 @@ class PacketTests(unittest.TestCase):
         self.assertEqual(self.run_item()["status"], "complete")
         self.assertEqual(self.visual.call_count, 2)
         self.speech.assert_called_once()
+
+    def test_failed_partial_retry_keeps_visual_artifacts(self):
+        def incomplete(media, out, duration, languages, *, previous=None):
+            return {**self.fake_visual(media, out, duration, languages),
+                    "status": "partial", "retryable": True}
+        self.visual.side_effect = incomplete
+        folder = Path(self.run_item()["card"]).parent
+        self.visual.side_effect = RuntimeError("Contact sheet generation failed")
+        self.args.stats = "saved"
+        self.assertEqual(self.run_item()["status"], "partial")
+        result = json.loads((folder / "manifest.json").read_text())["visual"]
+        self.assertEqual(result["last_attempt"]["status"], "failed")
+        self.assertEqual((folder / "visual/screen-captions.srt").read_text(), "screen")
 
     def test_case_sensitive_shortcodes_coexist_on_casefolding_volumes(self):
         self.author = "Example"
