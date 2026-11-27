@@ -201,6 +201,86 @@ class VisualEvidenceTests(unittest.TestCase):
         self.assertIn(line["text"], (retry/after["screen_captions"]).read_text())
         self.assertEqual(json.loads((retry/after["on_screen_text"]).read_text())["languages_used"], "rus")
 
+    def test_degraded_ocr_keeps_earlier_readings_and_retries_only_missing_updates(self):
+        self.make_clip("testsrc2=s=180x320:r=10:d=1")
+        settings = {"languages": "eng", "readiness": "partial", "engine_version": "old"}
+        old_line = {"text": "Earlier English caption", "bbox": [.25, .7, .75, .78], "confidence": 96}
+        new_line = {**old_line, "text": "Теперь это обновлено"}
+        with mock.patch.object(stage, "_language_settings", return_value=(settings, ["Missing rus"])), \
+             mock.patch.object(stage, "_ocr", return_value=[old_line]):
+            stage.visual(self.media, self.out, 1, "eng+rus")
+        original = (self.out/"screen-captions.srt").read_bytes()
+        self.assertIn(old_line["text"].encode(), original)
+
+        # A saved archive from before per-image recognition settings were recorded.
+        file = self.out/stage.CACHE_DIR/"cache.json"
+        cache = json.loads(file.read_text())
+        cache["recognized"] = {digest: r["lines"] for digest, r in cache.pop("readings").items()}
+        cache["recognition_key"] = [stage.OCR_REVISION, "old", "eng"]
+        file.write_text(json.dumps(cache))
+        next_settings = {"languages": "eng+rus", "readiness": "ready", "engine_version": "new"}
+        retry = self.root/"all-failed"
+        with mock.patch.object(stage, "_language_settings", return_value=(next_settings, [])), \
+             mock.patch.object(stage, "_ocr", side_effect=RuntimeError("OCR failed")):
+            result = stage.visual(self.media, retry, 1, "eng+rus", previous=self.out)
+        self.assertEqual(result["screen_status"], "partial")
+        self.assertEqual(result["languages"], "eng")
+        self.assertTrue(result["retryable"])
+        self.assertEqual((retry/"screen-captions.srt").read_bytes(), original)
+        retained = json.loads((retry/"on-screen-text.json").read_text())["retained_ocr"]
+        self.assertEqual([(r["languages"], r["engine"]) for r in retained], [("eng", "old")])
+        self.assertEqual(len(retained[0]["times"]), result["sample_count"])
+
+        failed = "000000000400"
+        def one_failure(path, lang):
+            if path.stem == failed:
+                raise RuntimeError("Interrupted")
+            return [new_line]
+
+        partial = self.root/"one-failure"
+        with mock.patch.object(stage, "_language_settings", return_value=(next_settings, [])), \
+             mock.patch.object(stage, "_ocr", side_effect=one_failure):
+            result = stage.visual(self.media, partial, 1, "eng+rus", previous=retry)
+        srt = (partial/"screen-captions.srt").read_text()
+        self.assertIn(new_line["text"], srt)
+        self.assertIn(old_line["text"], srt)
+        retained = json.loads((partial/"on-screen-text.json").read_text())["retained_ocr"]
+        self.assertEqual(retained[0]["times"], [0.4])
+        with mock.patch.object(stage, "_language_settings", return_value=(next_settings, [])), \
+             mock.patch.object(stage, "_ocr", return_value=[new_line]) as update:
+            result = stage.visual(self.media, self.root/"complete", 1, "eng+rus", previous=partial)
+        self.assertEqual([call.args[0].stem for call in update.call_args_list], [failed])
+        self.assertEqual(result["status"], "complete")
+
+    def test_first_sheet_failure_preserves_ocr_and_frames_and_resumes(self):
+        self.make_clip("testsrc2=s=180x320:r=10:d=1")
+        settings = {"languages": "eng", "readiness": "ready", "engine_version": "test"}
+        line = {"text": "Read this subtitle", "bbox": [.25, .7, .74, .78], "confidence": 97}
+        def fail_sheet(out, selected, work, indices):
+            (out/"contact-sheet.jpg").write_bytes(b"unfinished jpeg")
+            raise RuntimeError("FFmpeg interrupted")
+        with mock.patch.object(stage, "_language_settings", return_value=(settings, [])), \
+             mock.patch.object(stage, "_ocr", return_value=[line]), \
+             mock.patch.object(stage, "_sheet", side_effect=fail_sheet):
+            first = stage.visual(self.media, self.out, 1, "eng")
+        self.assertEqual(first["status"], "partial")
+        self.assertTrue(first["retryable"])
+        self.assertIsNone(first["contact_sheet"])
+        self.assertFalse((self.out/"contact-sheet.jpg").exists())
+        self.assertEqual(first["screen_status"], "complete")
+        self.assertIn(line["text"], (self.out/first["screen_captions"]).read_text())
+        self.assertTrue((self.out/first["on_screen_text"]).is_file())
+        for frame in first["frames"]:
+            self.assertTrue((self.out/frame["file"]).is_file())
+        replay = self.root/"with-sheet"
+        with mock.patch.object(stage, "_language_settings", return_value=(settings, [])), \
+             mock.patch.object(stage, "_extract", side_effect=AssertionError("unexpected decode")), \
+             mock.patch.object(stage, "_ocr", side_effect=AssertionError("unexpected OCR")):
+            restored = stage.visual(self.media, replay, 1, "eng", previous=self.out)
+        self.assertEqual(restored["status"], "complete")
+        self.assertEqual((replay/restored["contact_sheet"]).read_bytes()[:2], b"\xff\xd8")
+        self.assertEqual(restored["frames"], first["frames"])
+
     def test_new_text_evidence_rebuilds_changed_sheet(self):
         self.make_clip("color=c=gray:s=180x320:r=10:d=1",
                        ["-vf", "drawbox=x=30:y=35:w=12:h=12:color=black:t=fill:enable='between(t,0.35,0.55)'"])
@@ -211,12 +291,21 @@ class VisualEvidenceTests(unittest.TestCase):
                 return [{"text": "$19", "bbox": [.1, .1, .2, .2], "confidence": 99}]
             return []
         settings = {"languages": "eng", "readiness": "ready"}
+        failed = self.root/"old-sheet-with-new-frames"
+        with mock.patch.object(stage, "_language_settings", return_value=(settings, [])), \
+             mock.patch.object(stage, "_ocr", side_effect=recognize), \
+             mock.patch.object(stage, "_sheet", side_effect=RuntimeError("Interrupted")):
+            partial = stage.visual(self.media, failed, 1, "eng", previous=self.out)
+        self.assertEqual(partial["contact_sheet_status"], "retained")
+        self.assertEqual(partial["contact_sheet_frames"], [])
+        self.assertEqual((self.out/"contact-sheet.jpg").read_bytes(), (failed/"contact-sheet.jpg").read_bytes())
+        self.assertIn(0.4, [f["time"] for f in partial["frames"]])
         retry = self.root/"with-text"
         with mock.patch.object(stage, "_language_settings", return_value=(settings, [])), \
              mock.patch.object(stage, "_extract", side_effect=AssertionError("unexpected decode")), \
              mock.patch.object(stage, "_sheet", wraps=stage._sheet) as sheet, \
-             mock.patch.object(stage, "_ocr", side_effect=recognize):
-            after = stage.visual(self.media, retry, 1, "eng", previous=self.out)
+             mock.patch.object(stage, "_ocr", side_effect=AssertionError("unexpected OCR")):
+            after = stage.visual(self.media, retry, 1, "eng", previous=failed)
         sheet.assert_called_once()
         self.assertIn(0.4, [f["time"] for f in after["frames"]])
         self.assertNotEqual((retry/"contact-sheet.jpg").read_bytes(), (self.out/"contact-sheet.jpg").read_bytes())

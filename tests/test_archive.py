@@ -1,4 +1,5 @@
 import json
+import subprocess
 import os
 import sys
 import tempfile
@@ -82,7 +83,7 @@ class PacketTests(unittest.TestCase):
         self.author = None
         self.views = None
         self.fetch = self.enterContext(patch.object(source, "fetch", side_effect=self.fake_fetch))
-        self.enterContext(patch.object(source, "probe", return_value=dict(duration=2, has_audio=True)))
+        self.enterContext(patch.object(source, "probe", return_value=dict(duration=2, has_audio=True, probe_revision=source.PROBE_REVISION)))
         self.visual = self.enterContext(patch.object(pipeline, "visual", side_effect=self.fake_visual))
         self.speech = self.enterContext(patch.object(pipeline, "transcribe", side_effect=self.fake_speech))
 
@@ -166,6 +167,125 @@ class PacketTests(unittest.TestCase):
         self.assertEqual((folder / "speech/speech.srt").read_text(), "speech")
         self.assertEqual(result["model"], DEFAULT_MODEL)
 
+    def test_personal_files_survive_reuse_and_stage_replacement(self):
+        folder = Path(self.run_item()["card"]).parent
+        notes = folder / "speech/edits/review.txt"
+        notes.parent.mkdir()
+        notes.write_text("personal notes")
+        self.args.stats = "saved"
+        self.run_item()
+        self.speech.assert_called_once()
+        self.args.model = "changed"
+        self.run_item()
+        self.assertEqual(self.speech.call_count, 2)
+        self.assertEqual(notes.read_text(), "personal notes")
+        receipt = json.loads((folder / "speech/stage.json").read_text())
+        self.assertNotIn("edits/review.txt", receipt["files"])
+
+    def test_damaged_receipt_and_unavailable_model_keep_transcript(self):
+        folder = Path(self.run_item()["card"]).parent
+        (folder / "speech/stage.json").write_text("{")
+        self.args.stats, self.args.model = "saved", "unavailable-model"
+        self.speech.side_effect = lambda *args: dict(status="unavailable", detail="Weights missing.")
+        result = self.run_item()
+        self.assertEqual(result["status"], "partial")
+        self.assertEqual((folder / "speech/speech.srt").read_text(), "speech")
+        self.assertEqual(json.loads((folder / "manifest.json").read_text())["speech"]["path"], "speech.srt")
+
+    def test_failed_rebuild_keeps_other_files_in_damaged_stage(self):
+        folder = Path(self.run_item()["card"]).parent
+        (folder / "visual/on-screen-text.json").unlink()
+        self.visual.side_effect = RuntimeError("Cannot rebuild")
+        self.args.stats = "saved"
+        result = self.run_item()
+        self.assertEqual(result["status"], "partial")
+        self.assertEqual((folder / "visual/screen-captions.srt").read_text(), "screen")
+        report = Path(result["card"]).read_text()
+        self.assertIn("(visual/screen-captions.srt)", report)
+        self.assertNotIn("(visual/on-screen-text.json)", report)
+
+    def test_editor_changes_are_kept_when_a_generated_file_is_repaired(self):
+        folder = Path(self.run_item()["card"]).parent
+        speech = folder / "speech/speech.srt"
+        speech.write_text("my corrections")
+        backup = speech.with_name("speech.srt.before-rebuild")
+        backup.write_text("an earlier correction")
+        self.args.stats = "saved"
+        self.run_item()
+        self.assertEqual(speech.read_text(), "speech")
+        self.assertEqual(backup.read_text(), "an earlier correction")
+        self.assertEqual(backup.with_name(backup.name + "~").read_text(), "my corrections")
+
+    def test_private_link_uses_base_folder_and_upgrades_older_packet(self):
+        long_code = "ReEl_1" + "X" * 28
+        self.args.url = source.reel_url(long_code)
+        result = self.run_item()
+        self.assertEqual(result["shortcode"], "ReEl_1")
+        self.assertEqual(self.fetch.call_args.args[0], self.args.url)
+        folder = Path(result["card"]).parent
+        self.assertNotIn(long_code, (folder / "manifest.json").read_text())
+        self.assertNotIn(long_code, (folder / "statistics.json").read_text())
+        legacy = folder.rename(folder.with_name(long_code))
+        history = json.loads((legacy / "statistics.json").read_text())
+        history[0]["source"] = self.args.url
+        (legacy / "statistics.json").write_text(json.dumps(history))
+        (legacy / "research.txt").write_text("my notes")
+        self.args.url = source.reel_url("ReEl_1")
+        with self.assertRaises(archive.Choice):
+            self.run_item()
+        self.args.stats = "saved"
+        self.assertEqual(self.run_item()["card"], result["card"])
+        self.assertEqual((folder / "research.txt").read_text(), "my notes")
+        self.assertNotIn(long_code, (folder / "statistics.json").read_text())
+        self.assertFalse(legacy.exists())
+        self.fetch.assert_called_once()
+
+    def test_old_media_timing_is_rechecked_before_reusing_frames(self):
+        folder = Path(self.run_item()["card"]).parent
+        for file in ("publication.json", "manifest.json"):
+            location = folder / file
+            record = json.loads(location.read_text())
+            record["media"].pop("probe_revision")
+            record["media"]["duration"] = 7
+            location.write_text(json.dumps(record))
+        old = json.loads((folder / "visual/stage.json").read_text())
+        old["key"] = old["key"][:3]
+        (folder / "visual/stage.json").write_text(json.dumps(old))
+        self.args.stats = "saved"
+        self.run_item()
+        self.assertEqual(self.visual.call_count, 2)
+        self.assertEqual(self.visual.call_args.args[2], 2)
+        self.run_item()
+        self.assertEqual(self.visual.call_count, 2)
+        self.speech.assert_called_once()
+
+    def test_failed_refresh_keeps_last_successful_measurement(self):
+        self.views = 45
+        folder = Path(self.run_item()["card"]).parent
+        self.args.stats = "refresh"
+        self.fetch.side_effect = source.SourceError("network_error", "Connection lost.")
+        self.assertEqual(self.run_item()["status"], "partial")
+        self.args.stats = None
+        with self.assertRaises(archive.Choice) as asked:
+            self.run_item()
+        receipt = asked.exception.receipt
+        self.assertEqual(receipt["saved"]["metrics"]["views"], 45)
+        self.assertEqual(receipt["last_attempt"]["reason"], "network_error")
+        self.args.stats = "saved"
+        self.assertEqual(self.run_item()["status"], "complete")
+        report = (folder / "index.md").read_text()
+        self.assertIn("| Views | 45 |", report)
+        self.assertIn("network_error", report)
+        self.assertEqual(len(json.loads((folder / "statistics.json").read_text())), 2)
+
+    def test_invalid_url_has_no_project_side_effects(self):
+        with tempfile.TemporaryDirectory() as name:
+            result = subprocess.run([sys.executable, str(SCRIPTS / "archive_reel.py"), "bad-link",
+                                     "--project", name, "--scope", "project", "--name", "video_archive"],
+                                    capture_output=True, text=True)
+            self.assertEqual(json.loads(result.stdout)["kind"], "invalid_url")
+            self.assertEqual(list(Path(name).iterdir()), [])
+
     def test_missing_audio_removal_flag_preserves_earlier_evidence(self):
         self.assertTrue(pipeline._merge({"audio_removed": True}, {"audio_removed": None})["audio_removed"])
         self.assertFalse(pipeline._merge({"audio_removed": True}, {"audio_removed": False})["audio_removed"])
@@ -188,12 +308,13 @@ class PacketTests(unittest.TestCase):
         self.assertEqual(updated["settings"], {"ocr_language": "eng", "model": "older-model"})
         self.assertEqual((folder / "speech/speech.srt").read_text(), "speech")
 
-    def test_rebuilds_corrupted_generated_receipt(self):
+    def test_restores_corrupted_generated_receipt_without_reprocessing(self):
         folder = Path(self.run_item()["card"]).parent
         (folder / "visual/stage.json").write_text("{")
         self.args.stats = "saved"
         self.assertEqual(self.run_item()["status"], "complete")
-        self.assertEqual(self.visual.call_count, 2)
+        self.visual.assert_called_once()
+        self.assertEqual(json.loads((folder / "visual/stage.json").read_text())["status"], "complete")
         self.speech.assert_called_once()
 
     def test_failed_partial_retry_keeps_visual_artifacts(self):

@@ -4,9 +4,9 @@ An archive records Reels by shortcode. Alternate URL spellings of a Reel resolve
 
 ## Repeat requests
 
-Show the saved numbers and their observation time before asking whether to refresh. A refresh appends an observation to `statistics.json`. JSON null represents an unavailable counter. The card displays it as `unavailable`. Zero is an observed count. A failed fetch has its own status and reason. Earlier observations remain available.
+Show the saved numbers and their observation time before asking whether to refresh. A refresh appends an observation to `statistics.json`. JSON null represents an unavailable counter. The card displays it as `unavailable`. Zero is an observed count. After a failed refresh, the card and repeat prompt show the last successful observation alongside the time and reason for the failed request. Each successful observation stands on its own, including its unavailable counters.
 
-Media and stage results are checked on reuse. An ordinary repeat preserves the Reel's saved speech model and OCR setting. Pass a new explicit value to change one. A failed replacement can leave the last successful artifact in use, with the attempted setting and failure recorded in the manifest. OCR can resume from saved samples and successful readings while a visual stage is incomplete.
+Media and stage results are checked on reuse. An ordinary repeat preserves the Reel's saved speech model and OCR setting. Pass a new explicit value to change one. A failed replacement can leave the last successful artifact in use, with the attempted setting and failure recorded in the manifest. Personal files stay in the stage folder. If a new output would replace a locally edited file, the archive keeps the local version with a `.before-rebuild` suffix. Partial OCR resumes from saved samples. The text evidence records which earlier readings were used when recognition failed. A contact-sheet failure leaves the available subtitles and individual frames on the card.
 
 `manifest.json` describes the media, the latest stage receipts, artifact paths relative to each stage directory and notes. `index.md` is the human entry point. Shortcodes are case-sensitive. On a case-insensitive volume a folder name can gain a suffix when another Reel differs only in letter case. Read the original shortcode from the manifest.
 

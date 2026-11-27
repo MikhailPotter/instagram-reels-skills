@@ -4,19 +4,21 @@ Archive an Instagram Reel as a folder you can open, search and use again. The [a
 
 ## Install
 
-Clone this repository with an account that has access. Place or symlink the entire `skills/archive-reel` directory in your agent's skills directory. The skill works with agents that support the [Agent Skills format](https://agentskills.io/specification). Its CLI also works independently.
+Clone this repository with an account that has access. Each folder under `skills/` is a portable [Agent Skills](https://agentskills.io/specification) package with its own `SKILL.md`. The CLI also runs directly.
 
 ```sh
 git clone git@github.com:MikhailPotter/instagram-reels-skills.git
 cd instagram-reels-skills
 ```
 
-For example, to install in a user's skills directory:
+Use the skills directory configured for your agent. For agents that read the shared user directory, run:
 
 ```sh
 mkdir -p ~/.agents/skills
-ln -s "$PWD/skills/archive-reel" ~/.agents/skills/archive-reel
+ln -s "$PWD/skills/archive-reel" ~/.agents/skills/
 ```
+
+For a project-only installation, link the whole skill folder into the project's skills directory. Updates to this checkout reach each linked installation.
 
 Use Python 3.11 or newer on macOS or Linux, plus FFmpeg (including ffprobe), yt-dlp and Tesseract. The default speech setup uses Apple Silicon, Python 3.12 and Parakeet Ultra. Follow the [local setup guide](skills/archive-reel/references/setup.md) to install the dependencies and cache the model once. A missing speech model or OCR language is reported on the card.
 
@@ -62,8 +64,18 @@ Speech subtitles preserve the spoken language. A separate visual pass attempts t
 
 ## Development
 
-Run the offline suite from the repository root. Media tests use synthetic clips. The standalone skill, its Python helpers and its references live together under `skills/archive-reel/`.
+The shared workflow checks every skill's frontmatter, directory name and local Markdown links. It also runs the offline suite on Linux with Python 3.11 and 3.12. To run both checks locally, use a development environment with FFmpeg, Tesseract English data and Poppler installed. Media tests generate synthetic clips.
 
 ```sh
-python3 -m unittest discover -s tests -v
+python -m pip install yt-dlp PyYAML markdown-it-py
+python scripts/check_skills.py
+python -m unittest discover -s tests -v
 ```
+
+To exercise real speech inference on Apple Silicon, follow the [speech setup](skills/archive-reel/references/setup.md#speech-on-apple-silicon) once, then run this from the repository root:
+
+```sh
+skills/archive-reel/.venv/bin/python scripts/check_parakeet.py
+```
+
+The smoke test synthesizes a short phrase with the local macOS Samantha voice and checks the words, subtitle timing and pinned Parakeet Ultra revision. In GitHub Actions, run **Checks** manually on the default branch and select **Run offline Parakeet Ultra inference**. The job uses a self-hosted Apple Silicon Mac labeled `parakeet-ultra`. Prepare its FFmpeg, voice and model cache as above and set the repository Actions variable `PARAKEET_PYTHON` to the absolute path of its prepared Python environment outside the checkout.

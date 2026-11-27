@@ -1,6 +1,5 @@
 """Build or resume one Reel packet within a selected archive."""
 
-import hashlib
 import shutil
 import tempfile
 from datetime import datetime, timezone
@@ -8,7 +7,8 @@ from pathlib import Path
 
 from . import source
 from .archive import Choice, locate, lock, place, read_json, write_json, write_text
-from .report import card
+from .report import card, saved_statistics
+from .stages import digest, stage
 from .speech import DEFAULT_MODEL, DEFAULT_REVISION, transcribe
 from .visual import visual, visual_key
 
@@ -18,66 +18,6 @@ SPEECH_DONE = {"complete", "no_audio_track", "no_speech_detected", "audio_remove
 
 def now():
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
-
-
-def digest(path):
-    with path.open("rb") as stream:
-        return hashlib.file_digest(stream, "sha256").hexdigest()
-
-
-def _bundle_files(directory):
-    return {p.relative_to(directory).as_posix(): digest(p)
-            for p in sorted(directory.rglob("*")) if p.is_file() and p.name != "stage.json"}
-
-
-def stage(folder, name, key, complete_states, build):
-    target = folder / name
-    previous = folder / f".{name}-previous"
-    if previous.exists():
-        if target.exists():
-            shutil.rmtree(previous)
-        else:
-            previous.rename(target)
-    try:
-        receipt = read_json(target / "stage.json", {})
-    except ValueError:
-        receipt = {}
-    if not isinstance(receipt, dict) or not isinstance(receipt.get("key"), list):
-        receipt = {}
-    intact = bool(receipt) and receipt.get("files") == _bundle_files(target)
-    healthy = intact and receipt.get("status") in complete_states
-    waiting = receipt.get("status") == "partial" and receipt.get("retryable") is False
-    if intact and receipt.get("key") == key and (healthy or waiting):
-        return receipt
-    with tempfile.TemporaryDirectory(dir=folder, prefix=f".{name}-") as work:
-        pending = Path(work) / name
-        pending.mkdir()
-        try:
-            same_media = receipt.get("key", [])[1:2] == key[1:2]
-            result = build(pending, target if intact and same_media else None)
-        except (OSError, RuntimeError, ValueError) as error:
-            result = {"status": "failed", "notes": [str(error)]}
-        preserve_partial = (intact and receipt.get("files") and receipt.get("status") == "partial"
-                            and result["status"] in {"failed", "unavailable"})
-        if same_media and (preserve_partial or (healthy and result["status"] not in complete_states)):
-            # A failed override must not erase a usable artifact for the same media.
-            return {**receipt, "last_attempt": {"key": key, "status": result["status"]},
-                    "notes": [*receipt.get("notes", []), result.get("detail") or
-                              "; ".join(result.get("notes", [])) or "Reprocessing failed.",
-                              "Using previously saved stage artifacts."]}
-        result.update(key=key, directory=name, files=_bundle_files(pending))
-        write_json(pending / "stage.json", result)
-        if target.exists():
-            target.rename(previous)
-        try:
-            pending.rename(target)
-        except BaseException:
-            if previous.exists():
-                previous.rename(target)
-            raise
-        if previous.exists():
-            shutil.rmtree(previous)
-        return result
 
 
 def _merge(old, fresh):
@@ -99,21 +39,31 @@ def _media(folder, state):
     return None
 
 
-def process(root, args):
-    code, url = source.canonical(args.url)
+def process(root, args, identity=None):
+    code, url = identity or source.canonical(args.url)
     locks = root / ".locks"
     locks.mkdir(exist_ok=True)
     with lock(locks / (code.lower() + ".lock")):
         return _process(root, code, url, args)
 
 
-def _process(root, code, url, args):
+def _process(root, code, request_url, args):
+    url = source.reel_url(code)
     folder = locate(root, code)
     meta = read_json(folder / "publication.json", {}) if folder else {}
     history = read_json(folder / "statistics.json", []) if folder else []
+    if folder:
+        old_code = folder.name.split("~", 1)[0]
+        if old_code != code:
+            for item in history:
+                if item.get("source") == source.reel_url(old_code):
+                    item["source"] = url
     if folder and history and not args.stats:
+        context = {"saved": saved_statistics(history), "shortcode": code}
+        if history[-1]["status"] != "retrieved":
+            context["last_attempt"] = history[-1]
         raise Choice("statistics", "Use saved statistics or fetch the latest statistics?",
-                     ["saved", "refresh"], saved=history[-1], shortcode=code)
+                     ["saved", "refresh"], **context)
     stored = meta.get("media", {})
     media = _media(folder, stored)
     notes = []
@@ -125,7 +75,7 @@ def _process(root, code, url, args):
         issue = None
         if need_lookup:
             try:
-                remote = source.fetch(url, Path(work), args.cookies, download=first_download)
+                remote = source.fetch(request_url, Path(work), args.cookies, download=first_download)
             except source.SourceError as error:
                 if not media and not args.media:
                     raise
@@ -149,6 +99,11 @@ def _process(root, code, url, args):
             fingerprint = digest(staged)
             staged.replace(media)
             stored = dict(file=media.name, sha256=fingerprint, **details)
+        elif stored.get("probe_revision") != source.PROBE_REVISION:
+            try:
+                stored = {**stored, **source.probe(media)}
+            except source.SourceError as error:
+                notes.append(f"Using saved media timing. {error}")
         if not history or args.stats == "refresh":
             values = (remote or {}).get("metrics", {})
             observation = {"observed_at": now(), "source": url,
@@ -175,8 +130,21 @@ def _process(root, code, url, args):
     legacy_model = old_speech[2] if old_speech[:1] == [1] and len(old_speech) > 2 else None
     languages = args.ocr_language or saved_settings.get("ocr_language") or legacy_language or "auto"
     model = args.model or saved_settings.get("model") or legacy_model or DEFAULT_MODEL
-    visuals = stage(folder, "visual", [2, media_key, visual_key(languages)], {"complete"},
-                    lambda out, prev: visual(media, out, stored["duration"], languages, previous=prev))
+    visual_settings = [2, media_key, visual_key(languages)]
+    duration = stored["duration"]
+    # Older stage keys omitted duration. Reuse them if the old playback length agrees.
+    compatible = None
+    if (last.get("media", {}).get("duration") == duration and old_visual[:2] == visual_settings[:2]
+            and len(old_visual) == 3 and isinstance(old_visual[2], dict)):
+        old_config = old_visual[2].copy()
+        if old_config.get("revision") == 3 and last["visual"].get("status") == "complete":
+            # Version four changes recovery only. A finished v3 bundle remains usable.
+            old_config["revision"] = 4
+        if old_config == visual_settings[2]:
+            compatible = old_visual
+    visuals = stage(folder, "visual", [*visual_settings, duration], {"complete"},
+                    lambda out, prev: visual(media, out, duration, languages, previous=prev),
+                    fallback=last.get("visual"), equivalent_key=compatible)
     removed = bool(metadata.get("audio_removed"))
     model_version = DEFAULT_REVISION if model == DEFAULT_MODEL else None
     if Path(model).expanduser().is_dir():
@@ -184,13 +152,15 @@ def _process(root, code, url, args):
                          for p in sorted(Path(model).expanduser().glob("*"))
                          if p.is_file() and p.suffix in {".json", ".safetensors", ".model"}]
     speech = stage(folder, "speech", [2, media_key, model, model_version, removed], SPEECH_DONE,
-                   lambda out, prev: transcribe(media, out, model, stored["has_audio"], removed))
+                   lambda out, prev: transcribe(media, out, model, stored["has_audio"], removed),
+                   fallback=last.get("speech"))
     partial = visuals["status"] != "complete" or speech["status"] not in SPEECH_DONE
     partial = partial or "last_attempt" in visuals or "last_attempt" in speech
-    if history[-1]["status"] != "retrieved":
+    measurement = history[-1] if args.stats == "refresh" else saved_statistics(history)
+    if measurement["status"] != "retrieved":
         partial = True
         if not notes:
-            notes.append("The last statistics request could not retrieve publication metadata.")
+            notes.append("A statistics observation is unavailable.")
     if not metadata.get("author"):
         notes.append("The author is unavailable. A successful metadata refresh can resolve the folder.")
     if removed:
@@ -204,4 +174,4 @@ def _process(root, code, url, args):
     write_text(folder / "index.md", card(manifest, history))
     return {"status": manifest["status"], "shortcode": code, "card": str(folder / "index.md"),
             "manifest": str(folder / "manifest.json"), "speech": speech["status"], "visual": visuals["status"],
-            "statistics_status": history[-1].get("reason") or history[-1]["status"]}
+            "statistics_status": measurement.get("reason") or measurement["status"]}

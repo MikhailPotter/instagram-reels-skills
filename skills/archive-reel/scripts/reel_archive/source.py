@@ -25,6 +25,7 @@ _HANDLE = r"[A-Za-z0-9_.]{1,30}"
 _CODE = r"[A-Za-z0-9_-]{1,64}"
 _DIRECT = re.compile(rf"/(?:(?!share/){_HANDLE}/)?reels?/({_CODE})/?")
 _SHARE = re.compile(rf"/share/(?:reel/)?{_CODE}/?")
+PROBE_REVISION = 2
 
 
 def _parts(url):
@@ -62,13 +63,24 @@ def _share_target(url):
     raise SourceError("unavailable", "Instagram did not resolve the share link. Open it and copy the Reel URL.")
 
 
+def reel_url(shortcode: str) -> str:
+    return f"https://www.instagram.com/reel/{shortcode}/"
+
+
+def base_shortcode(supplied: str) -> str:
+    # Instagram can append 28 characters to a Reel's media shortcode.
+    # yt-dlp resolves that URL using the base shortcode's numeric ID.
+    return supplied[:-28] if len(supplied) > 28 else supplied
+
+
 def canonical(url: str) -> tuple[str, str]:
-    """Return the case-sensitive shortcode and stable URL, dropping tracking data."""
+    """Return the archive identity and the direct URL for this request."""
     for _ in range(5):
         parts = _parts(url)
         match = _DIRECT.fullmatch(parts.path)
         if match and match[1] != "audio":
-            return match[1], f"https://www.instagram.com/reel/{match[1]}/"
+            supplied = match[1]
+            return base_shortcode(supplied), reel_url(supplied)
         if parts.path.startswith("/accounts/login"):
             raise SourceError("login_required", "Instagram directed the share link to sign-in. Copy the direct Reel URL.")
         if not _SHARE.fullmatch(parts.path):
@@ -164,35 +176,72 @@ def _record(info):
     }
 
 
-def probe(path: Path) -> dict:
+def _ffprobe(path, *options):
     try:
         result = subprocess.run(
-            ["ffprobe", "-v", "error", "-show_streams", "-show_format", "-of", "json", "-i", str(path.resolve())],
+            ["ffprobe", "-v", "error", *options, "-of", "json", "-i", str(path.resolve())],
             capture_output=True, check=True, timeout=45,
         )
     except FileNotFoundError:
         raise SourceError("dependency_missing", "Install FFmpeg, including ffprobe, to validate video files.") from None
     except (subprocess.SubprocessError, OSError):
         raise SourceError("invalid_media", "ffprobe could not read the video file.") from None
+    return json.loads(result.stdout)
+
+
+def _seconds(value):
     try:
-        data = json.loads(result.stdout)
+        seconds = float(value)
+    except (ValueError, TypeError):
+        return None
+    return seconds if math.isfinite(seconds) else None
+
+
+def _playback_duration(path, container, streams, video):
+    start = _seconds(container.get("start_time")) or 0.0
+    if start == 0:
+        duration = _seconds(container.get("duration"))
+        return duration if duration and duration > 0 else _seconds(video.get("duration"))
+    # Some muxers report the last timestamp as format.duration; others report
+    # elapsed seconds. Stream lengths are relative to their own starts.
+    media = [s for s in streams if s.get("codec_type") in {"video", "audio"}
+             and not s.get("disposition", {}).get("attached_pic")]
+    ends = []
+    for stream in media:
+        offset = _seconds(stream.get("start_time"))
+        length = _seconds(stream.get("duration"))
+        if offset is None or length is None or length <= 0:
+            break
+        ends.append(offset + length)
+    else:
+        return max(ends) - start
+
+    # Matroska often omits stream durations. Read packet headers, without
+    # decoding the media, to find the presentation end on its playback clock.
+    indices = {stream["index"] for stream in media}
+    packets = _ffprobe(path, "-show_entries", "packet=stream_index,pts_time,duration_time")
+    for packet in packets.get("packets", []):
+        pts = _seconds(packet.get("pts_time"))
+        if packet.get("stream_index") in indices and pts is not None:
+            ends.append(pts + (_seconds(packet.get("duration_time")) or 0))
+    return max(ends) - start if ends else None
+
+
+def probe(path: Path) -> dict:
+    try:
+        data = _ffprobe(path, "-show_streams", "-show_format")
         streams = data["streams"]
         video = next(s for s in streams if s.get("codec_type") == "video"
                      and not s.get("disposition", {}).get("attached_pic"))
-        for value in (data.get("format", {}).get("duration"), video.get("duration")):
-            try:
-                duration = float(value)
-            except (ValueError, TypeError):
-                continue
-            if math.isfinite(duration) and duration > 0:
-                break
-        else:
+        duration = _playback_duration(path, data.get("format", {}), streams, video)
+        if duration is None or duration <= 0:
             raise ValueError
         if not video.get("width") or not video.get("height"):
             raise ValueError
     except (ValueError, TypeError, KeyError, StopIteration):
         raise SourceError("invalid_media", "The file has no usable video stream with a positive duration.") from None
-    return {"duration": duration, "width": video["width"], "height": video["height"],
+    return {"probe_revision": PROBE_REVISION, "duration": duration,
+            "width": video["width"], "height": video["height"],
             "has_audio": any(s.get("codec_type") == "audio" for s in streams)}
 
 
@@ -282,7 +331,7 @@ def _from_cli(url, temp, cookies, download, ipv4):
 
 
 def fetch(url: str, stage: Path, cookies: Path | None = None, *, download: bool = True) -> dict:
-    code, stable_url = canonical(url)
+    code, request_url = canonical(url)
     stage = Path(stage).resolve()
     stage.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=stage) as name:
@@ -296,12 +345,13 @@ def fetch(url: str, stage: Path, cookies: Path | None = None, *, download: bool 
         else:
             extract = _from_module
         try:
-            info, filename = extract(stable_url, temp, cookies, download, False)
+            info, filename = extract(request_url, temp, cookies, download, False)
         except SourceError as error:
             if error.kind != "network_error":
                 raise
-            info, filename = extract(stable_url, temp, cookies, download, True)
-        if info.get("id") != code:
+            info, filename = extract(request_url, temp, cookies, download, True)
+        returned_id = info.get("id")
+        if returned_id != code and (not isinstance(returned_id, str) or reel_url(returned_id) != request_url):
             raise SourceError("unavailable", "Instagram returned a different publication.")
         record = _record(info)
         record["media"] = None

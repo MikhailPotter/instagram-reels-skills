@@ -8,7 +8,7 @@ from pathlib import Path
 
 from reel_archive.archive import Choice, select_archive
 from reel_archive.pipeline import process
-from reel_archive.source import SourceError
+from reel_archive.source import SourceError, canonical
 
 
 def main(argv=None):
@@ -31,8 +31,9 @@ def main(argv=None):
                 if not path.is_file():
                     raise ValueError(f"--{field} requires an existing file.")
                 setattr(args, field, path)
+        identity = canonical(args.url)
         archive = select_archive(args.project, args.scope, args.name)
-        result = process(archive, args)
+        result = process(archive, args, identity)
         code = 0 if result["status"] == "complete" else 2
     except Choice as choice:
         result, code = choice.receipt, 3

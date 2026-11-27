@@ -1,4 +1,0 @@
-interface:
-  display_name: "Archive a Reel"
-  short_description: "Save Instagram Reels, subtitles, frames and metrics"
-  default_prompt: "Use $archive-reel to archive this Instagram Reel in my project."

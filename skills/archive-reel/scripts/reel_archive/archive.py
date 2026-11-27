@@ -8,6 +8,8 @@ import tempfile
 from contextlib import contextmanager
 from pathlib import Path
 
+from .source import base_shortcode
+
 PROJECT_CONFIG = ".reel-archive.json"
 MARKER = ".reel-archive-format.json"
 DEFAULT_NAME = "video_archive"
@@ -150,9 +152,10 @@ def locate(root, shortcode):
     matches = []
     for owner in root.iterdir():
         if (owner.name == "unknown-author" or owner.name.startswith("@")) and not owner.is_symlink():
-            for name in (shortcode, _collision_name(shortcode)):
-                path = owner / name
-                if _exact(path):
+            for path in owner.glob(shortcode + "*"):
+                raw = path.name.split("~", 1)[0]
+                if (re.fullmatch(r"[A-Za-z0-9_-]{1,64}", raw) and base_shortcode(raw) == shortcode
+                        and path.name in (raw, _collision_name(raw)) and not path.is_symlink() and path.is_dir()):
                     matches.append(path)
     if len(matches) > 1:
         raise ValueError(f"Multiple folders contain {shortcode}. Resolve the duplicate in this archive.")
@@ -163,7 +166,7 @@ def place(root, shortcode, existing, author):
     if author and re.fullmatch(r"[A-Za-z0-9_.]{1,30}", author):
         owner = "@" + author.lower()
     elif existing:
-        return existing
+        owner = existing.parent.name
     else:
         owner = "unknown-author"
     parent = root / owner
@@ -176,7 +179,7 @@ def place(root, shortcode, existing, author):
     if target.is_symlink():
         raise ValueError("The Reel folder must be inside the selected archive.")
     if existing and existing != target:
-        if existing.parent == parent:
+        if existing.parent == parent and existing.name in (shortcode, _collision_name(shortcode)):
             return existing
         existing.rename(target)
     else:

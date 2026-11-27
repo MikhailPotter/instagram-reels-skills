@@ -17,6 +17,7 @@ from reel_archive import source
 
 URL = "https://www.instagram.com/reel/DdWmIHTC322/"
 CODE = "DdWmIHTC322"
+SUFFIXED = CODE + "X" * 28
 
 
 class CanonicalTests(unittest.TestCase):
@@ -40,6 +41,15 @@ class CanonicalTests(unittest.TestCase):
         with patch.object(source, "_share_target", return_value=URL) as resolve:
             self.assertEqual(source.canonical("https://instagram.com/share/reel/opaque/?igsh=x"), (CODE, URL))
         resolve.assert_called_once_with("https://www.instagram.com/share/reel/opaque/")
+
+    def test_long_link_shares_identity_while_preserving_request_path(self):
+        public_link = source.reel_url(CODE)
+        private_link = source.reel_url(SUFFIXED)
+        self.assertEqual(source.canonical(private_link + "?igsh=example"), (CODE, private_link))
+        with patch.object(source, "_share_target", return_value=private_link):
+            code, request = source.canonical("https://instagram.com/share/reel/example/")
+        self.assertEqual(request, private_link)
+        self.assertEqual(source.reel_url(code), public_link)
 
     def test_share_refuses_external_redirect_and_recognizes_login(self):
         for target, kind in [("https://example.org/reel/x", "invalid_url"),
@@ -112,6 +122,18 @@ class FetchTests(unittest.TestCase):
         self.assertEqual(list(self.path.iterdir()), [])
         self.assertNotIn("secret", json.dumps(result))
 
+    def test_long_link_accepts_its_base_id_or_exact_input_id_only(self):
+        link = source.reel_url(SUFFIXED)
+        for returned_id in (CODE, SUFFIXED, CODE.swapcase(), CODE + "Y" * 28, None):
+            with self.subTest(returned_id=returned_id), patch.dict(sys.modules, {"yt_dlp": None}), \
+                    patch.object(source, "_from_cli", return_value=({"id": returned_id}, None)) as run:
+                if returned_id in (CODE, SUFFIXED):
+                    self.assertIsNone(source.fetch(link, self.path, download=False)["media"])
+                else:
+                    with self.assertRaisesRegex(source.SourceError, "different publication"):
+                        source.fetch(link, self.path, download=False)
+                self.assertEqual(run.call_args.args[0], link)
+
     def test_requires_exact_id_and_final_file_even_if_old_file_exists(self):
         (self.path / "media.mp4").write_bytes(b"stale")
         for info, kind in (({"id": "other"}, "unavailable"), ({"id": CODE}, "invalid_media")):
@@ -165,6 +187,17 @@ class FetchTests(unittest.TestCase):
                 source._from_module(URL, self.path, cookie_path, False, False)
             self.assertNotIn("synthetic-secret", log.getvalue())
         self.assertEqual(error.exception.kind, "invalid_cookies")
+
+    @unittest.skipUnless(shutil.which("ffprobe") and shutil.which("ffmpeg"), "requires FFmpeg")
+    def test_playback_duration_with_offset_matches_actual_frame_timeline(self):
+        for ext in ("mkv", "mp4"):
+            path = self.path / f"offset.{ext}"
+            with self.subTest(extension=ext):
+                subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "color=s=64x64:r=10:d=1",
+                                "-c:v", "mpeg4", "-output_ts_offset", "5", str(path)], check=True)
+                measured = source.probe(path)
+                self.assertEqual(measured["probe_revision"], source.PROBE_REVISION)
+                self.assertAlmostEqual(measured["duration"], 1, places=3)
 
     @unittest.skipUnless(shutil.which("ffprobe") and shutil.which("ffmpeg"), "requires FFmpeg")
     def test_valid_video_and_corrupt_file(self):

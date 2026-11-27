@@ -18,7 +18,7 @@ import unicodedata
 
 SAMPLE_SECONDS = 0.2
 THUMB_SIZE = 32
-VISUAL_REVISION = 3
+VISUAL_REVISION = 4
 SAMPLE_REVISION = 1
 OCR_REVISION = 1
 CACHE_DIR = "ocr-recovery"
@@ -372,28 +372,49 @@ def _cached_samples(previous, cache):
     return samples
 
 
-def _recognize(samples, records, lang, recognized):
-    # Empty lists are successful recognitions without text. Only absent hashes
-    # need another attempt. Identical images can share one recognition.
-    failed = set()
-    if lang:
-        for path in samples:
-            digest = records[path.stem]["image"]
-            if digest in recognized or digest in failed:
-                continue
-            try:
-                recognized[digest] = _ocr(path, lang)
-            except RuntimeError:
-                failed.add(digest)
-    return sum(records[p.stem]["image"] in failed for p in samples)
+def _recognize(samples, records, settings, cache):
+    lang = settings["languages"]
+    key = [OCR_REVISION, settings.get("engine_version"), lang]
+    # Older recovery files recorded one configuration for all successful images.
+    saved = cache.get("readings")
+    if saved is None:
+        saved = {digest: {"key": cache["recognition_key"], "lines": lines}
+                 for digest, lines in cache.get("recognized", {}).items()}
+    readings = {}
+    failures = 0
+    retained = collections.defaultdict(list)
+    for path in samples:
+        digest = records[path.stem]["image"]
+        if digest not in readings:
+            reading = saved.get(digest)
+            if lang and (reading is None or reading["key"] != key):
+                try:
+                    lines = _ocr(path, lang)
+                except RuntimeError:
+                    pass  # A previous reading of this exact image is still usable.
+                else:
+                    if lines or settings["readiness"] == "ready" or not (reading and reading["lines"]):
+                        reading = {"key": key, "lines": lines}
+            readings[digest] = reading
+        reading = readings[digest]
+        if reading is None or reading["key"] != key:
+            if lang:
+                failures += 1
+            if reading:
+                retained[tuple(reading["key"])].append(int(path.stem) / 1000)
+    readings = {digest: reading for digest, reading in readings.items() if reading is not None}
+    sources = [{"revision": revision, "engine": engine, "languages": packs, "times": times}
+               for (revision, engine, packs), times in retained.items()]
+    return readings, failures, sources
 
 
-def _segments(samples, records, recognized, duration):
+def _segments(samples, records, readings, duration):
     segments = []
     active = []
     for path in samples:
         stamp = int(path.stem)/1000
-        lines = recognized.get(records[path.stem]["image"], [])
+        reading = readings.get(records[path.stem]["image"])
+        lines = reading["lines"] if reading else []
         active = _extend(active, lines, stamp, segments)
     for old in active:
         old["end"] = max(round(duration, 3), stamp + 0.001)
@@ -401,13 +422,15 @@ def _segments(samples, records, recognized, duration):
     return segments
 
 
-def _valid_sheet(previous, cache, sheet_images):
-    if previous is None or cache.get("sheet_images") != sheet_images:
-        return False
-    try:
-        return _digest(previous/"contact-sheet.jpg") == cache.get("sheet_sha256")
-    except OSError:
-        return False
+def _cached_sheet(previous, cache):
+    if previous and cache.get("sheet_images") and cache.get("sheet_sha256"):
+        sheet = previous/"contact-sheet.jpg"
+        try:
+            if _digest(sheet) == cache["sheet_sha256"]:
+                return sheet
+        except OSError:
+            pass
+    return None
 
 
 def visual(media: Path, out: Path, duration: float, languages: str, *, previous: Path | None = None) -> dict:
@@ -420,8 +443,6 @@ def visual(media: Path, out: Path, duration: float, languages: str, *, previous:
     out.mkdir(parents=True, exist_ok=True)
     (out / "frames").mkdir()
     settings, notes = _language_settings(languages)
-    lang = settings["languages"]
-    recognition_key = [OCR_REVISION, settings.get("engine_version"), lang]
     media_hash = _digest(media)
     cache = _load_recovery(previous, media_hash)
     with tempfile.TemporaryDirectory(prefix="visual-", dir=out) as scratch:
@@ -435,13 +456,18 @@ def visual(media: Path, out: Path, duration: float, languages: str, *, previous:
             samples = _extract(media, directory)
             records = {p.stem: {"image": _digest(p), "signature": _digest(p.with_suffix(".ppm"))}
                        for p in samples}
-        recognized = cache.get("recognized", {}) if cache.get("recognition_key") == recognition_key else {}
-        failures = _recognize(samples, records, lang, recognized)
-        segments = _segments(samples, records, recognized, duration)
+        readings, failures, retained = _recognize(samples, records, settings, cache)
+        segments = _segments(samples, records, readings, duration)
         if failures:
-            notes.append(f"OCR failed on {failures} sampled frames. Retry visual processing.")
+            notes.append(f"The requested OCR could not update {failures} sampled frames. Retry visual processing.")
+        if retained:
+            count = sum(len(record["times"]) for record in retained)
+            notes.append(f"Using earlier OCR readings for {count} sampled frames. "
+                         "Their recognition settings and times are in on-screen-text.json.")
+        used = "+".join(dict.fromkeys(pack for reading in readings.values()
+                                     for pack in reading["key"][2].split("+") if pack))
         captions = _caption_srt(segments)
-        if not lang or failures == len(samples):
+        if not readings:
             screen_status = "unavailable"
         elif notes:
             screen_status = "partial"
@@ -454,7 +480,7 @@ def visual(media: Path, out: Path, duration: float, languages: str, *, previous:
                               "Text visible only between samples may be missed.",
                     "classification": "OCR line location, word count and same-position replacements. "
                                       "Stylized text and interface labels can be misread or misclassified.",
-                    "languages_requested": languages, "languages_used": lang,
+                    "languages_requested": languages, "languages_used": used, "retained_ocr": retained,
                     "screen_status": screen_status, "segments": segments}
         (out/"on-screen-text.json").write_text(json.dumps(evidence, ensure_ascii=False, indent=2)+"\n",
                                               encoding="utf-8")
@@ -467,10 +493,27 @@ def visual(media: Path, out: Path, duration: float, languages: str, *, previous:
             frames.append({"time": stamp, "file": rel, "reason": reason})
         indices = _sheet_indices(len(selected))
         sheet_images = [records[selected[i][1].stem]["image"] for i in indices]
-        if _valid_sheet(previous, cache, sheet_images):
-            shutil.copy2(previous/"contact-sheet.jpg", out/"contact-sheet.jpg")
-        else:
-            _sheet(out, selected, work, indices)
+        sheet = out/"contact-sheet.jpg"
+        old_sheet = _cached_sheet(previous, cache)
+        sheet_status = "complete"
+        try:
+            if old_sheet and cache["sheet_images"] == sheet_images:
+                shutil.copy2(old_sheet, sheet)
+            else:
+                _sheet(out, selected, work, indices)
+        except (OSError, RuntimeError) as error:
+            sheet.unlink(missing_ok=True)
+            sheet_status = "unavailable"
+            notes.append(f"Could not build the current contact sheet. {error}")
+            if old_sheet:
+                try:
+                    shutil.copy2(old_sheet, sheet)
+                except OSError:
+                    sheet.unlink(missing_ok=True)
+                else:
+                    sheet_images = cache["sheet_images"]
+                    sheet_status = "retained"
+                    notes.append("The contact sheet shows the previous selection of key frames.")
         if notes:
             recovery = out/CACHE_DIR
             recovery.mkdir()
@@ -484,12 +527,15 @@ def visual(media: Path, out: Path, duration: float, languages: str, *, previous:
                     signature = sample.with_suffix(".ppm")
                     shutil.copy2(signature, target/signature.name)
             recovery_data = {"media_sha256": media_hash, "sampling_revision": SAMPLE_REVISION,
-                             "samples": records, "recognition_key": recognition_key, "recognized": recognized,
-                             "sheet_images": sheet_images, "sheet_sha256": _digest(out/"contact-sheet.jpg")}
+                             "samples": records, "readings": readings, "sheet_images": sheet_images,
+                             "sheet_sha256": _digest(sheet) if sheet.is_file() else None}
             (recovery/"cache.json").write_text(json.dumps(recovery_data, ensure_ascii=False), encoding="utf-8")
     return {"status": "partial" if notes else "complete", "notes": notes, "frames": frames,
-            "screen_status": screen_status, "retryable": bool(failures), "languages": lang,
+            "screen_status": screen_status, "retryable": bool(failures) or sheet_status != "complete",
+            "languages": used,
             "sample_count": len(samples), "sampling_interval_seconds": SAMPLE_SECONDS,
-            "contact_sheet_frames": [frames[i]["file"] for i in indices],
-            "contact_sheet": "contact-sheet.jpg", "on_screen_text": "on-screen-text.json",
+            "contact_sheet_status": sheet_status,
+            "contact_sheet_frames": [frames[i]["file"] for i in indices] if sheet_status == "complete" else [],
+            "contact_sheet": sheet.name if sheet_status != "unavailable" else None,
+            "on_screen_text": "on-screen-text.json",
             "screen_captions": "screen-captions.srt"}
