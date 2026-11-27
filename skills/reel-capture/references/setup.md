@@ -1,25 +1,25 @@
 # Local setup
 
-Install FFmpeg and Tesseract with the language data used in your videos. On macOS, Homebrew provides `ffmpeg`, `tesseract` and `tesseract-lang`. On Ubuntu, the corresponding packages include `ffmpeg`, `tesseract-ocr` and, for example, `tesseract-ocr-rus`. Use `tesseract --list-langs` to see installed languages.
-
-Create the runtime once per computer. Keeping it outside the installed skill directory lets project and global installations reuse it across updates.
+From the installed skill directory, check what this computer can run. This command checks locally and returns 0 when the requested setup is ready.
 
 ```sh
-python3.12 -m venv ~/.local/share/instagram-reels-skills/venv
-~/.local/share/instagram-reels-skills/venv/bin/python -m pip install yt-dlp
+python3 scripts/setup.py doctor
 ```
 
-## Speech on Apple Silicon
+For a specific OCR language, pass the same option to doctor and install, for example `--ocr-language rus+eng`. The output lists the usable languages and identifies missing packs. Automatic OCR uses the language selection from the capture pipeline.
 
-The default model is [Parakeet Ultra for MLX](https://huggingface.co/ramakairi/parakeet-ultra-mlx). This is a conversion of [Moondream Parakeet Ultra](https://huggingface.co/moondream/parakeet-ultra). Install the local runtime and cache the tested model weights once. The command below downloads the pinned revision from Hugging Face.
+## Prepare this computer
+
+1. Start with Python 3.11 or newer and venv support. Python 3.12 is the tested speech setup. If Python is missing, install it through your OS package manager. On macOS with Homebrew, use `brew install python@3.12` and invoke the setup script with `python3.12`. On Debian/Ubuntu, install `python3` and the matching `python3-venv` package for a supported version.
+2. Check the proposed system packages. FFmpeg includes ffprobe. Tesseract needs language data for the text you want to read. Homebrew supplies extra languages through `tesseract-lang`. Debian and Ubuntu package them separately, for example `tesseract-ocr-rus`.
+3. Run install as your normal user. Add `--system` to let setup install the missing media tools and OCR packs with Homebrew or apt. On Debian and Ubuntu, apt may prompt for administrator credentials. With another package manager, install the listed dependencies first. Setup then creates or reuses the shared Python environment, installs the Instagram extractor and prepares speech on supported hardware.
 
 ```sh
-~/.local/share/instagram-reels-skills/venv/bin/python -m pip install 'parakeet-mlx==0.5.2' 'py3langid==0.4.0' huggingface_hub
-~/.local/share/instagram-reels-skills/venv/bin/python -c "from huggingface_hub import snapshot_download; snapshot_download('ramakairi/parakeet-ultra-mlx', revision='1cdea4c056d9a50eea95b8834f1dcd843f0cf8f3', allow_patterns=['config.json','*.safetensors','*.model','*.vocab','*.txt'])"
+python3 scripts/setup.py install --system
 ```
 
-Use the skill's Python for the CLI or set `REEL_ARCHIVE_ASR_PYTHON` to the absolute path of a separate Python with this runtime. For a different local MLX model, pass `--model /path/to/model`. Original-language speech support depends on the model. On machines without the MLX backend the remaining stages work and the card records speech as unavailable. Retry in the same archive with a supported runtime to complete it.
+On Apple Silicon the first full installation can fetch about 2.51 GB of [Parakeet Ultra model files](https://huggingface.co/ramakairi/parakeet-ultra-mlx), plus Python packages. To prepare video, statistics, frames and OCR now and defer speech, run `python3 scripts/setup.py install --core-only`. Run the full install later to add speech. On Linux and Intel Macs the same install command prepares the available stages and reports the Apple Silicon requirement for this speech backend.
 
-## OCR
+The environment lives at `~/.local/share/instagram-reels-skills/venv`. All projects and agent installations reuse it. The model stays in the Hugging Face cache. Setup checks the pinned revision locally before downloading. Reel processing uses the cached model offline. Repeat the same install command after an interrupted setup. The final output reports readiness for the options you requested.
 
-The visual stage records the Tesseract languages it used. Select explicit installed packs when you know the language, for example `--ocr-language rus+eng`. OCR works independently of speech and applies to videos with or without audio.
+If you already use a separate Python environment for speech, set `REEL_ARCHIVE_ASR_PYTHON` to its absolute Python executable. Setup checks its speech packages and uses its model cache. It installs Python packages only into the managed environment. For an explicitly chosen local MLX model, pass `--model /path/to/model` when capturing a Reel. Doctor checks the default Parakeet Ultra model.

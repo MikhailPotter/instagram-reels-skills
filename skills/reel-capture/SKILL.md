@@ -1,11 +1,15 @@
 ---
 name: reel-capture
-description: Capture an Instagram Reel from its URL in a local project or shared archive. Use for downloading a Reel, saving or refreshing its statistics, transcribing original speech, recovering on-screen captions, or extracting timestamped key frames.
+description: Capture an Instagram Reel from its URL in a local project or shared archive. Use to download a Reel and its statistics, transcribe speech, recover on-screen captions, extract timestamped frames, or set up Reel Capture on this computer.
 ---
 
 # Reel Capture
 
-Run [the CLI](scripts/archive_reel.py) from the installed skill directory with `--project` set to the user's project directory. Use the Python environment from [local setup](references/setup.md) or another configured Python 3.11+ interpreter.
+On first use on a computer, on a setup request, or after a dependency failure, run [the setup checker](scripts/setup.py) with `python3 scripts/setup.py doctor` from this skill's folder. Include `--ocr-language` for requested OCR languages. If ready, continue with the Reel. Otherwise explain the affected outputs and offer [setup](references/setup.md) or capture with the available stages.
+
+Run `python3 scripts/setup.py install` for the selected setup. Include `--system` for approved system packages and keep any requested OCR languages. On Apple Silicon, mention the 2.51 GB download if the model is missing and offer `--core-only` to defer speech. If doctor reports inaccessible Metal, rerun the check with GPU access. Resume the original Reel request when ready.
+
+Run [the capture CLI](scripts/archive_reel.py) from the installed skill directory with `--project` set to the user's project directory. Use the managed interpreter below or another configured Python 3.11+ interpreter.
 
 ```sh
 ~/.local/share/instagram-reels-skills/venv/bin/python scripts/archive_reel.py 'REEL_URL' --project '/path/to/user/project'

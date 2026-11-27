@@ -19,6 +19,11 @@ jobs:
       - uses: actions/setup-node@v6
         with:
           node-version: "24"
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - name: Refresh the runner's system package index
+        run: sudo apt-get update
       - name: Install Reel Capture into an empty project
         env:
           DISABLE_TELEMETRY: "1"
@@ -26,7 +31,11 @@ jobs:
           cd "$(mktemp -d)"
           npx --yes skills@1.9.1 add "$GITHUB_WORKSPACE" --skill reel-capture -a universal -y
           test -f .agents/skills/reel-capture/references/setup.md
-          python3 .agents/skills/reel-capture/scripts/archive_reel.py --help
+          cd .agents/skills/reel-capture
+          python3 scripts/setup.py install --system --ocr-language eng
+          PIP_NO_INDEX=1 HF_HUB_OFFLINE=1 python3 scripts/setup.py install --core-only
+          python3 scripts/setup.py doctor --ocr-language eng
+          ~/.local/share/instagram-reels-skills/venv/bin/python scripts/archive_reel.py --help
 
   test:
     runs-on: ubuntu-latest

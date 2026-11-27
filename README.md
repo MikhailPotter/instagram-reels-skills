@@ -14,7 +14,11 @@ Choose your coding agent in the installer. For a project-only install, run the c
 
 If you previously linked `archive-reel` manually, remove the old link from your agent's skills directory after installing Reel Capture. Your existing Reel folders and saved archive choice work with the new name.
 
-Use Python 3.11 or newer on macOS or Linux, plus FFmpeg (including ffprobe), yt-dlp and Tesseract. The default speech setup uses Apple Silicon, Python 3.12 and Parakeet Ultra. Follow the [local setup guide](skills/reel-capture/references/setup.md) to install the dependencies and cache the model once. A missing speech model or OCR language is reported on the card.
+### First use
+
+Ask your agent **“Set up Reel Capture on this computer”**, or send your first Reel link. The agent checks the local tools, reports missing dependencies and can finish setup for you. If you need a particular OCR language, include it in the request.
+
+Video, statistics, frames and OCR work on macOS and Linux. On Apple Silicon, setup can also prepare original-language speech transcription with Parakeet Ultra. Its model files are about 2.51 GB and are downloaded once. You can defer speech and add it later. For terminal commands and supported platforms, see [local setup](skills/reel-capture/references/setup.md).
 
 ## Capture a Reel
 
@@ -68,7 +72,7 @@ python scripts/check_skills.py
 python -m unittest discover -s tests -v
 ```
 
-To exercise real speech inference on Apple Silicon, follow the [speech setup](skills/reel-capture/references/setup.md#speech-on-apple-silicon) once, then run this from the repository root:
+To exercise real speech inference on Apple Silicon, complete [local setup](skills/reel-capture/references/setup.md), then run this from the repository root:
 
 ```sh
 ~/.local/share/instagram-reels-skills/venv/bin/python scripts/check_parakeet.py
