@@ -1,14 +1,14 @@
 ---
-name: archive-reel
-description: Archive an Instagram Reel URL into a local project or shared archive. Use for downloading a Reel, saving or refreshing its statistics, transcribing original speech, recovering on-screen captions, or extracting timestamped key frames.
+name: reel-capture
+description: Capture an Instagram Reel from its URL in a local project or shared archive. Use for downloading a Reel, saving or refreshing its statistics, transcribing original speech, recovering on-screen captions, or extracting timestamped key frames.
 ---
 
-# Archive a Reel
+# Reel Capture
 
-Run [the CLI](scripts/archive_reel.py) with the Reel URL and `--project` set to the user's project directory. Use this skill's `.venv/bin/python` if present, otherwise a configured Python 3.11+ environment. Read [setup](references/setup.md) if a dependency or model is missing.
+Run [the CLI](scripts/archive_reel.py) from the installed skill directory with `--project` set to the user's project directory. Use the Python environment from [local setup](references/setup.md) or another configured Python 3.11+ interpreter.
 
 ```sh
-python /path/to/archive-reel/scripts/archive_reel.py 'REEL_URL' --project '/path/to/user/project'
+~/.local/share/instagram-reels-skills/venv/bin/python scripts/archive_reel.py 'REEL_URL' --project '/path/to/user/project'
 ```
 
 Read the JSON receipt. Pass any choices already made in the user's request. Otherwise, for a `needs_input` receipt, present the question and wait for the answer before rerunning.

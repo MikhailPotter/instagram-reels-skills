@@ -12,6 +12,22 @@ permissions:
   contents: read
 
 jobs:
+  install:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v6
+        with:
+          node-version: "24"
+      - name: Install Reel Capture into an empty project
+        env:
+          DISABLE_TELEMETRY: "1"
+        run: |
+          cd "$(mktemp -d)"
+          npx --yes skills@1.9.1 add "$GITHUB_WORKSPACE" --skill reel-capture -a universal -y
+          test -f .agents/skills/reel-capture/references/setup.md
+          python3 .agents/skills/reel-capture/scripts/archive_reel.py --help
+
   test:
     runs-on: ubuntu-latest
     strategy:

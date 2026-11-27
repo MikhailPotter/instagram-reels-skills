@@ -10,7 +10,7 @@ from contextlib import redirect_stderr
 from pathlib import Path
 from unittest.mock import patch
 
-SCRIPTS = Path(__file__).resolve().parents[1] / "skills" / "archive-reel" / "scripts"
+SCRIPTS = Path(__file__).resolve().parents[1] / "skills" / "reel-capture" / "scripts"
 sys.path.insert(0, str(SCRIPTS))
 from reel_archive import source
 
