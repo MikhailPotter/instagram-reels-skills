@@ -333,11 +333,13 @@ def _digest(path):
 
 
 def _load_recovery(previous, media_hash):
-    if previous is None:
+    if previous is None or previous.is_symlink():
         return {}
     try:
         cache_path = previous/CACHE_DIR/"cache.json"
         receipt_path = previous/"stage.json"
+        if cache_path.is_symlink() or cache_path.parent.is_symlink() or receipt_path.is_symlink():
+            return {}
         if receipt_path.is_file():
             receipt = json.loads(receipt_path.read_text(encoding="utf-8"))
             expected = receipt["files"][f"{CACHE_DIR}/cache.json"]
@@ -357,14 +359,18 @@ def _cached_samples(previous, cache):
     records = cache.get("samples")
     if not isinstance(records, dict) or not records:
         return []
+    parent = previous/CACHE_DIR/"samples"
+    if parent.is_symlink():
+        return []
     samples = []
     try:
         for name in sorted(records, key=int):
             if not re.fullmatch(r"-?\d{1,18}", name):
                 return []
-            path = previous/CACHE_DIR/"samples"/(name + ".jpg")
-            if (records[name]["image"] != _digest(path) or
-                    records[name]["signature"] != _digest(path.with_suffix(".ppm"))):
+            path = parent/(name + ".jpg")
+            signature = path.with_suffix(".ppm")
+            if (path.is_symlink() or signature.is_symlink() or records[name]["image"] != _digest(path)
+                    or records[name]["signature"] != _digest(signature)):
                 return []
             samples.append(path)
     except (OSError, ValueError, KeyError, TypeError):
@@ -422,15 +428,33 @@ def _segments(samples, records, readings, duration):
     return segments
 
 
-def _cached_sheet(previous, cache):
-    if previous and cache.get("sheet_images") and cache.get("sheet_sha256"):
-        sheet = previous/"contact-sheet.jpg"
-        try:
-            if _digest(sheet) == cache["sheet_sha256"]:
-                return sheet
-        except OSError:
-            pass
-    return None
+def _cached_sheet(previous, cache, media_hash):
+    if not previous or previous.is_symlink():
+        return None, []
+    sheet = previous/"contact-sheet.jpg"
+    expected = cache.get("sheet_sha256")
+    images = cache.get("sheet_images", [])
+    try:
+        if not expected:
+            # Complete stages have no recovery cache. Their receipt identifies
+            # the sheet and the exact JPEG contents used to make each tile.
+            path = previous/"stage.json"
+            if path.is_symlink():
+                return None, []
+            receipt = json.loads(path.read_text(encoding="utf-8"))
+            if receipt["key"][1] != media_hash or receipt.get("contact_sheet") != sheet.name:
+                return None, []
+            files = receipt["files"]
+            expected = files[sheet.name]
+            paths = receipt.get("contact_sheet_frames", [])
+            if not all(re.fullmatch(r"frames/frame-[0-9]+\.jpg", name) for name in paths):
+                return None, []
+            images = [files[name] for name in paths]
+        if not sheet.is_symlink() and sheet.is_file() and _digest(sheet) == expected:
+            return sheet, images
+    except (OSError, ValueError, TypeError, KeyError, IndexError):
+        pass
+    return None, []
 
 
 def visual(media: Path, out: Path, duration: float, languages: str, *, previous: Path | None = None) -> dict:
@@ -494,10 +518,10 @@ def visual(media: Path, out: Path, duration: float, languages: str, *, previous:
         indices = _sheet_indices(len(selected))
         sheet_images = [records[selected[i][1].stem]["image"] for i in indices]
         sheet = out/"contact-sheet.jpg"
-        old_sheet = _cached_sheet(previous, cache)
+        old_sheet, old_images = _cached_sheet(previous, cache, media_hash)
         sheet_status = "complete"
         try:
-            if old_sheet and cache["sheet_images"] == sheet_images:
+            if old_sheet and old_images == sheet_images:
                 shutil.copy2(old_sheet, sheet)
             else:
                 _sheet(out, selected, work, indices)
@@ -511,7 +535,7 @@ def visual(media: Path, out: Path, duration: float, languages: str, *, previous:
                 except OSError:
                     sheet.unlink(missing_ok=True)
                 else:
-                    sheet_images = cache["sheet_images"]
+                    sheet_images = old_images
                     sheet_status = "retained"
                     notes.append("The contact sheet shows the previous selection of key frames.")
         if notes:
@@ -532,7 +556,7 @@ def visual(media: Path, out: Path, duration: float, languages: str, *, previous:
             (recovery/"cache.json").write_text(json.dumps(recovery_data, ensure_ascii=False), encoding="utf-8")
     return {"status": "partial" if notes else "complete", "notes": notes, "frames": frames,
             "screen_status": screen_status, "retryable": bool(failures) or sheet_status != "complete",
-            "languages": used,
+            "languages": used, "used_previous_ocr_cache": bool(cache.get("readings") or cache.get("recognized")),
             "sample_count": len(samples), "sampling_interval_seconds": SAMPLE_SECONDS,
             "contact_sheet_status": sheet_status,
             "contact_sheet_frames": [frames[i]["file"] for i in indices] if sheet_status == "complete" else [],

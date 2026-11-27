@@ -225,6 +225,7 @@ class VisualEvidenceTests(unittest.TestCase):
             result = stage.visual(self.media, retry, 1, "eng+rus", previous=self.out)
         self.assertEqual(result["screen_status"], "partial")
         self.assertEqual(result["languages"], "eng")
+        self.assertTrue(result["used_previous_ocr_cache"])
         self.assertTrue(result["retryable"])
         self.assertEqual((retry/"screen-captions.srt").read_bytes(), original)
         retained = json.loads((retry/"on-screen-text.json").read_text())["retained_ocr"]
@@ -281,16 +282,28 @@ class VisualEvidenceTests(unittest.TestCase):
         self.assertEqual((replay/restored["contact_sheet"]).read_bytes()[:2], b"\xff\xd8")
         self.assertEqual(restored["frames"], first["frames"])
 
-    def test_new_text_evidence_rebuilds_changed_sheet(self):
+    def test_complete_legacy_sheet_survives_failed_replacement_with_new_evidence(self):
         self.make_clip("color=c=gray:s=180x320:r=10:d=1",
                        ["-vf", "drawbox=x=30:y=35:w=12:h=12:color=black:t=fill:enable='between(t,0.35,0.55)'"])
-        before = stage.visual(self.media, self.out, 1, "missing")
+        settings = {"languages": "eng", "readiness": "ready"}
+        with mock.patch.object(stage, "_language_settings", return_value=(settings, [])), \
+             mock.patch.object(stage, "_ocr", return_value=[]):
+            before = stage.visual(self.media, self.out, 1, "eng")
+        self.assertEqual(before["status"], "complete")
+        self.assertFalse((self.out/stage.CACHE_DIR).exists())
+        # Previous public format, with its only integrity record in stage.json.
+        before.pop("contact_sheet_status")
+        before.pop("used_previous_ocr_cache")
+        before["key"] = [2, stage._digest(self.media), {"revision": 3}]
+        before["files"] = {p.relative_to(self.out).as_posix(): stage._digest(p)
+                           for p in self.out.rglob("*") if p.is_file()}
+        (self.out/"stage.json").write_text(json.dumps(before))
         self.assertEqual(len(before["frames"]), 2)
         def recognize(path, lang):
             if path.stem == "000000000400":
-                return [{"text": "$19", "bbox": [.1, .1, .2, .2], "confidence": 99}]
+                return [{"text": "$19", "bbox": [.1, .1, .2, .2], "confidence": 99},
+                        {"text": "A new caption", "bbox": [.25, .7, .75, .78], "confidence": 99}]
             return []
-        settings = {"languages": "eng", "readiness": "ready"}
         failed = self.root/"old-sheet-with-new-frames"
         with mock.patch.object(stage, "_language_settings", return_value=(settings, [])), \
              mock.patch.object(stage, "_ocr", side_effect=recognize), \
@@ -298,6 +311,9 @@ class VisualEvidenceTests(unittest.TestCase):
             partial = stage.visual(self.media, failed, 1, "eng", previous=self.out)
         self.assertEqual(partial["contact_sheet_status"], "retained")
         self.assertEqual(partial["contact_sheet_frames"], [])
+        self.assertEqual(partial["screen_status"], "complete")
+        self.assertFalse(partial["used_previous_ocr_cache"])
+        self.assertIn("A new caption", (failed/partial["screen_captions"]).read_text())
         self.assertEqual((self.out/"contact-sheet.jpg").read_bytes(), (failed/"contact-sheet.jpg").read_bytes())
         self.assertIn(0.4, [f["time"] for f in partial["frames"]])
         retry = self.root/"with-text"
@@ -307,6 +323,7 @@ class VisualEvidenceTests(unittest.TestCase):
              mock.patch.object(stage, "_ocr", side_effect=AssertionError("unexpected OCR")):
             after = stage.visual(self.media, retry, 1, "eng", previous=failed)
         sheet.assert_called_once()
+        self.assertEqual(after["status"], "complete")
         self.assertIn(0.4, [f["time"] for f in after["frames"]])
         self.assertNotEqual((retry/"contact-sheet.jpg").read_bytes(), (self.out/"contact-sheet.jpg").read_bytes())
 

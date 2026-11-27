@@ -95,8 +95,11 @@ def stage(folder, name, key, complete_states, build, *, fallback=None, equivalen
     ready = receipt.get("status") in complete_states
     waiting = receipt.get("status") == "partial" and receipt.get("retryable") is False
     same_media = receipt.get("key", [])[1:2] == key[1:2]
+    if recovered and receipt and target.is_dir():
+        # The visual stage authenticates individual recovery files against this receipt.
+        write_json(target / "stage.json", receipt)
     if intact and receipt["key"] in (key, equivalent_key) and (ready or waiting):
-        if recovered or receipt["key"] != key:
+        if receipt["key"] != key:
             receipt = dict(receipt, key=key)
             write_json(target / "stage.json", receipt)
         return receipt
@@ -105,7 +108,7 @@ def stage(folder, name, key, complete_states, build, *, fallback=None, equivalen
         pending = Path(work) / name
         pending.mkdir()
         try:
-            result = build(pending, target if same_media and intact else None)
+            result = build(pending, target if same_media and verified else None)
         except (OSError, RuntimeError, ValueError) as error:
             result = {"status": "failed", "notes": [str(error)]}
         new_files = _files(pending)
@@ -114,9 +117,16 @@ def stage(folder, name, key, complete_states, build, *, fallback=None, equivalen
             and (old_path not in new_files or (pending / old_path).stat().st_size == 0)
             for old_path in (receipt.get("path"), receipt.get("screen_captions"))
         )
+        # Older complete stages kept only the final OCR evidence. If this run could
+        # not read every frame, it cannot supersede those readings without a cache.
+        old_text = receipt.get("on_screen_text")
+        unverified_ocr = (result.get("screen_status") in {"partial", "unavailable"}
+                          and not result.get("used_previous_ocr_cache") and old_text in verified)
+        if unverified_ocr:
+            evidence = read_json(target / old_text, {})
+            unverified_ocr = bool(evidence.get("segments"))
         failed = result["status"] in {"failed", "unavailable"}
-        if same_media and target.is_dir() and (lost_subtitles or (failed and owned)
-                                               or (intact and ready and result["status"] not in complete_states)):
+        if same_media and target.is_dir() and (lost_subtitles or unverified_ocr or (failed and owned)):
             return _keep(receipt, verified, result, key)
         if target.exists():
             _carry_local(target, pending, owned, verified)

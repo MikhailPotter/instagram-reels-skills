@@ -204,6 +204,48 @@ class PacketTests(unittest.TestCase):
         self.assertIn("(visual/screen-captions.srt)", report)
         self.assertNotIn("(visual/on-screen-text.json)", report)
 
+    def test_missing_sheet_keeps_independently_verifiable_recovery_input(self):
+        def initial(media, out, duration, languages, *, previous=None):
+            (out / "contact-sheet.jpg").write_bytes(b"sheet")
+            cache = out / "ocr-recovery"
+            cache.mkdir()
+            (cache / "cache.json").write_text("{}")
+            return {**self.fake_visual(media, out, duration, languages), "status": "partial",
+                    "retryable": True, "contact_sheet": "contact-sheet.jpg"}
+
+        self.visual.side_effect = initial
+        folder = Path(self.run_item()["card"]).parent
+        (folder / "visual/contact-sheet.jpg").unlink()
+
+        def retry(media, out, duration, languages, *, previous=None):
+            self.assertEqual(previous, folder / "visual")
+            self.assertEqual((previous / "ocr-recovery/cache.json").read_text(), "{}")
+            return self.fake_visual(media, out, duration, languages)
+
+        self.visual.side_effect = retry
+        self.args.stats = "saved"
+        self.assertEqual(self.run_item()["status"], "complete")
+
+    def test_sheet_failure_publishes_new_successful_ocr(self):
+        def initial(media, out, duration, languages, *, previous=None):
+            result = self.fake_visual(media, out, duration, languages)
+            (out / "screen-captions.srt").write_text("")
+            return {**result, "screen_status": "no_captions_detected"}
+
+        self.visual.side_effect = initial
+        folder = Path(self.run_item()["card"]).parent
+
+        def retry(media, out, duration, languages, *, previous=None):
+            return {**self.fake_visual(media, out, duration, languages), "status": "partial",
+                    "retryable": True, "screen_status": "complete", "notes": ["Sheet unavailable."]}
+
+        self.args.ocr_language, self.args.stats = "rus", "saved"
+        self.visual.side_effect = retry
+        result = self.run_item()
+        self.assertEqual(result["visual"], "partial")
+        self.assertEqual((folder / "visual/screen-captions.srt").read_text(), "screen")
+        self.assertIn("Sheet unavailable.", (folder / "index.md").read_text())
+
     def test_editor_changes_are_kept_when_a_generated_file_is_repaired(self):
         folder = Path(self.run_item()["card"]).parent
         speech = folder / "speech/speech.srt"
