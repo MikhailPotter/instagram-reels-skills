@@ -71,6 +71,23 @@ def _keep(receipt, verified, result, key):
     return retained
 
 
+def _retain_ocr(target, pending, previous, verified, result):
+    """Publish new frames and sheet with the last usable OCR track for the same media."""
+    kept = []
+    for field in ("screen_captions", "on_screen_text"):
+        old = previous.get(field)
+        new = result.get(field)
+        if old in verified and new:
+            shutil.copy2(target / old, pending / new)
+            kept.append(new)
+    if kept:
+        result["retained_ocr_key"] = previous.get("retained_ocr_key", previous["key"])
+        result["languages"] = previous.get("languages", "")
+        result["screen_status"] = "partial"
+        result["status"] = "partial"
+        result.setdefault("notes", []).append("Using the previously saved OCR output: " + ", ".join(kept) + ".")
+
+
 def stage(folder, name, key, complete_states, build, *, fallback=None, equivalent_key=None):
     target = folder / name
     previous = folder / f".{name}-previous"
@@ -120,14 +137,19 @@ def stage(folder, name, key, complete_states, build, *, fallback=None, equivalen
         # Older complete stages kept only the final OCR evidence. If this run could
         # not read every frame, it cannot supersede those readings without a cache.
         old_text = receipt.get("on_screen_text")
+        incomplete_coverage = not result.get("used_previous_ocr_cache") or "retained_ocr_key" in receipt
         unverified_ocr = (result.get("screen_status") in {"partial", "unavailable"}
-                          and not result.get("used_previous_ocr_cache") and old_text in verified)
+                          and incomplete_coverage and old_text in verified)
         if unverified_ocr:
             evidence = read_json(target / old_text, {})
             unverified_ocr = bool(evidence.get("segments"))
         failed = result["status"] in {"failed", "unavailable"}
-        if same_media and target.is_dir() and (lost_subtitles or unverified_ocr or (failed and owned)):
-            return _keep(receipt, verified, result, key)
+        if same_media and target.is_dir():
+            if (failed and owned) or (name == "speech" and lost_subtitles):
+                return _keep(receipt, verified, result, key)
+            if name == "visual" and (lost_subtitles or unverified_ocr):
+                _retain_ocr(target, pending, receipt, verified, result)
+                new_files = _files(pending)
         if target.exists():
             _carry_local(target, pending, owned, verified)
         result.update(key=key, directory=name, files=new_files)

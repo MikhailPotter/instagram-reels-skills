@@ -226,6 +226,38 @@ class PacketTests(unittest.TestCase):
         self.args.stats = "saved"
         self.assertEqual(self.run_item()["status"], "complete")
 
+    def test_repairs_missing_sheet_while_retaining_complete_ocr_until_retry_succeeds(self):
+        def initial(media, out, duration, languages, *, previous=None):
+            result = self.fake_visual(media, out, duration, languages)
+            (out / "contact-sheet.jpg").write_bytes(b"sheet")
+            (out / "on-screen-text.json").write_text('{"segments":["both captions"]}')
+            (out / "screen-captions.srt").write_text("first and second")
+            return {**result, "screen_status": "complete", "contact_sheet": "contact-sheet.jpg"}
+
+        self.visual.side_effect = initial
+        folder = Path(self.run_item()["card"]).parent
+        sheet = folder / "visual/contact-sheet.jpg"
+        sheet.unlink()
+
+        def incomplete(media, out, duration, languages, *, previous=None):
+            result = self.fake_visual(media, out, duration, languages)
+            (out / "screen-captions.srt").write_text("only first")
+            (out / "contact-sheet.jpg").write_bytes(b"sheet")
+            return {**result, "status": "partial", "screen_status": "partial", "retryable": True,
+                    "contact_sheet": "contact-sheet.jpg", "used_previous_ocr_cache": sheet.exists()}
+
+        self.args.stats = "saved"
+        self.visual.side_effect = incomplete
+        for _ in range(2):
+            self.assertEqual(self.run_item()["status"], "partial")
+            self.assertEqual(sheet.read_bytes(), b"sheet")
+            self.assertIn("(visual/contact-sheet.jpg)", (folder / "index.md").read_text())
+            self.assertEqual((folder / "visual/screen-captions.srt").read_text(), "first and second")
+            self.assertIn("both captions", (folder / "visual/on-screen-text.json").read_text())
+        self.visual.side_effect = self.fake_visual
+        self.assertEqual(self.run_item()["status"], "complete")
+        self.assertEqual((folder / "visual/screen-captions.srt").read_text(), "screen")
+
     def test_sheet_failure_publishes_new_successful_ocr(self):
         def initial(media, out, duration, languages, *, previous=None):
             result = self.fake_visual(media, out, duration, languages)
