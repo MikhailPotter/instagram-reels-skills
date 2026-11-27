@@ -1,0 +1,7 @@
+__pycache__/
+*.py[cod]
+.venv/
+.DS_Store
+.reel-archive.json
+.reel-archive.lock
+video_archive/

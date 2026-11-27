@@ -1,0 +1,22 @@
+# Archive and receipts
+
+An archive records Reels by shortcode. Alternate URL spellings of a Reel resolve to the same item within the chosen archive. The project remembers its choice in `.reel-archive.json`. A project archive lives directly under the project. A shared archive starts under the user's home directory by default. Set `REEL_ARCHIVE_SHARED_PARENT` to choose a different parent before creating the shared archive. Its registered path is kept under the user's XDG configuration directory. The marker `.reel-archive-format.json` identifies archives even when they have custom names.
+
+## Repeat requests
+
+Show the saved numbers and their observation time before asking whether to refresh. A refresh appends an observation to `statistics.json`. JSON null represents an unavailable counter. The card displays it as `unavailable`. Zero is an observed count. A failed fetch has its own status and reason. Earlier observations remain available.
+
+Media and stage results are checked on reuse. A missing or changed file, a changed processing setting or an incomplete stage can trigger work on that stage. `manifest.json` describes the media, the latest stage receipts, artifact paths relative to each stage directory and notes. `index.md` is the human entry point.
+
+## Access and recovery
+
+A public fetch is the normal route. On an access restriction, the user can explicitly supply a Netscape-format cookies file with `--cookies PATH`. Use a local file the user has chosen. For a Reel file already in the user's possession, pass `--media PATH` with the matching Reel URL. The CLI still attempts to retrieve available statistics on a new item. Credentials are excluded from the archive.
+
+| Exit code | Receipt | Agent action |
+| ---: | --- | --- |
+| 0 | `complete` | Open the card. |
+| 2 | `partial` | Open the card, explain the affected stages and reuse the same archive after resolving the issue. |
+| 3 | `needs_input` | Ask the indicated question and pass the user's choice on the next call. |
+| 1 | `error` | Read the error kind and message. A login prompt is appropriate only for an access restriction. |
+
+A missing audio stream is recorded as `no_audio_track`. `no_speech_detected` means the speech stage found no usable speech. `audio_removed_by_instagram` requires explicit platform evidence. A failed transcription remains retryable.
