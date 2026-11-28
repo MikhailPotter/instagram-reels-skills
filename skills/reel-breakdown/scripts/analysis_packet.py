@@ -70,34 +70,52 @@ def scoped_files(files, frame_times, interval):
                                 if interval[0] <= frame_times[path] < interval[1]]}
 
 
-def capture_changes(folder, manifest, files, fingerprints, interval=None):
-    changes = {}
+def capture_state(folder, manifest, files, fingerprints, interval=None):
+    changes, provenance = {}, {}
     media_hash = fingerprints.get("media")
-    if manifest["media"].get("sha256") and manifest["media"]["sha256"] != media_hash:
-        changes["media"] = "Media missing or changed since capture."
+    if manifest["media"].get("sha256"):
+        provenance["media"] = {"expected_hash": manifest["media"]["sha256"]}
+        if manifest["media"]["sha256"] != media_hash:
+            changes["media"] = "Media missing or changed since capture."
     for key, stage, field in (("speech", "speech", "path"), ("captions", "visual", "screen_captions"),
                               ("ocr", "visual", "on_screen_text"), ("frames", "visual", "frames")):
         if key not in files:
             continue
         record = manifest.get(stage, {})
         stage_key = record.get("key", [])
-        if len(stage_key) > 1 and stage_key[1] != media_hash:
-            changes[key] = "Generated from a different version of the media."
         if key == "frames":
             available = {Path(path).relative_to(folder / stage).as_posix(): checksum
                          for path, checksum in zip(files[key], fingerprints[key])}
             expected_frames = [f["file"] for f in record.get("frames", [])
                                if interval is None or interval[0] <= f["time"] < interval[1]]
-            if any(name not in available for name in expected_frames):
-                changes[key] = "One or more archived frames are missing."
-            entries = available.items()
+            entries = [(name, available.get(name)) for name in expected_frames]
         else:
-            entries = [(record.get(field), fingerprints[key])]
+            entries = [(record[field], fingerprints[key])] if record.get(field) else []
+        if entries and len(stage_key) > 1:
+            provenance[key] = {"source_media": stage_key[1]}
+            if stage_key[1] != media_hash:
+                changes[key] = "Generated from a different version of the media."
         for name, checksum in entries:
             expected = record.get("files", {}).get(name)
-            if expected and expected != checksum:
-                changes[key] = "Missing or changed since capture."
-    return changes
+            missing_frame = key == "frames" and checksum is None
+            if missing_frame:
+                changes[key] = "One or more archived frames are missing."
+                provenance.setdefault(key, {}).setdefault("missing_frames", []).append(name)
+            if expected:
+                provenance.setdefault(key, {}).setdefault("expected_hashes", {})[name] = expected
+                if expected != checksum and not missing_frame:
+                    changes[key] = "Missing or changed since capture."
+    return changes, provenance
+
+
+def capture_differences(record, warnings, provenance):
+    previous = record.get("capture_provenance")
+    if previous is not None:
+        return sorted(k for k in previous.keys() | provenance.keys() if previous.get(k) != provenance.get(k)), []
+    # Earlier runs stored only the warning text. Equal warnings cannot identify an accepted mismatch.
+    accepted = record.get("capture_changes", {})
+    changed = sorted(k for k in accepted.keys() | warnings.keys() if accepted.get(k) != warnings.get(k))
+    return changed, sorted(k for k in warnings if k not in changed)
 
 
 def availability_changes(record, current):
@@ -113,8 +131,26 @@ def availability_changes(record, current):
             for key in keys if key in previous and previous[key] != current[key]]
 
 
-def history(directory, fingerprints, frame_times, availability):
+def reused_changes(directory, sections, file_hashes):
+    changed = []
+    for section in sections:
+        name = section["file"]
+        if not re.fullmatch(r"[^/:\\]+\.md", name):
+            raise ValueError("Invalid reused report name.")
+        if name not in file_hashes:
+            path = directory / name
+            try:
+                file_hashes[name] = digest(path) if path.is_file() and not path.is_symlink() else None
+            except OSError:
+                file_hashes[name] = None
+        if file_hashes[name] != section["sha256"] and name not in changed:
+            changed.append(name)
+    return changed
+
+
+def history(directory, files, fingerprints, frame_times, availability, manifest):
     reports = []
+    reused_hashes = {}
     for file in sorted(directory.glob("*.md")):
         if file.is_symlink():
             continue
@@ -131,13 +167,22 @@ def history(directory, fingerprints, frame_times, availability):
                 record.update({key: meta[key] for key in ("created", "question", "directions", "range", "executor", "language")})
                 record["changed_sources"] = [key for key, value in meta["hashes"].items()
                                              if current.get(key) != value]
+                scoped = scoped_files(files, frame_times, (start, end))
+                selected = {key: scoped[key] for key in meta["hashes"]}
+                warnings, provenance = capture_state(directory.parent, manifest, selected, current, (start, end))
+                changed, unverified = capture_differences(meta, warnings, provenance)
+                record["changed_sources"].extend(key for key in changed if key not in record["changed_sources"])
                 record["changed_sources"].extend(availability_changes(meta, availability))
+                dependencies = reused_changes(directory, meta.get("reused", []), reused_hashes)
+                record["changed_sources"].extend("reused:" + name for name in dependencies)
                 if "frames" in meta["hashes"]:
                     stamps = [t for t in frame_times.values() if start <= t < end]
                     if "frame_times" in meta and meta["frame_times"] != stamps:
                         record["changed_sources"].append("frame_times")
                     elif "frame_times" not in meta and meta["hashes"]["frames"]:
-                        record["unverified_sources"] = ["frame_times"]
+                        unverified.append("frame_times")
+                if unverified:
+                    record["unverified_sources"] = unverified
             except (KeyError, ValueError, TypeError):
                 record["metadata_status"] = "unreadable"
         reports.append(record)
@@ -199,10 +244,10 @@ def run(args):
                       "speech_status": manifest.get("speech", {}).get("status"),
                       "visual_status": manifest.get("visual", {}).get("status")}
             fingerprints = hashes(files)
-            result["capture_changes"] = capture_changes(folder, manifest, files, fingerprints)
+            result["capture_changes"], _ = capture_state(folder, manifest, files, fingerprints)
             result["frame_times"] = frame_times
             if not args.fresh:
-                result["reports"] = history(directory, fingerprints, frame_times, availability)
+                result["reports"] = history(directory, files, fingerprints, frame_times, availability, manifest)
             return result
 
         if args.command == "prepare":
@@ -214,13 +259,14 @@ def run(args):
             scoped = scoped_files(files, frame_times, (start, end))
             sources = {key: scoped[key] for key in sorted(keys)}
             fingerprints = hashes(sources)
-            changes = capture_changes(folder, manifest, sources, fingerprints, (start, end))
+            changes, provenance = capture_state(folder, manifest, sources, fingerprints, (start, end))
             if changes and not args.accept_changed:
                 raise Choice("changed_sources", "Some inputs differ from the capture record. How should we proceed?",
                              ["use current files", "repair with Reel Capture"], changes=changes)
             job = dict(shortcode=code, archive=str(root), question=args.question, availability=availability,
                        directions=selected, language=args.language, executor=args.executor,
                        range=[start, end], files=sources, hashes=fingerprints, capture_changes=changes,
+                       capture_provenance=provenance,
                        frame_times={p: frame_times[p] for p in sources.get("frames", [])},
                        has_audio=manifest["media"].get("has_audio"), reused=previous_sections(directory, args.reused))
             if args.executor == "agent" and (start > 0 or end < duration):
@@ -232,11 +278,18 @@ def run(args):
         if job["shortcode"] != code or job["archive"] != str(root):
             raise ValueError("The prepared task belongs to another Reel or archive.")
         files = scoped_files(files, frame_times, job["range"])
-        for section in job.get("reused", []):
-            if digest(directory / section["file"]) != section["sha256"]:
-                raise ValueError("The selected previous report changed. Confirm reuse again.")
-        if job["hashes"] != hashes({key: files[key] for key in job["hashes"]}):
+        if changed_reports := reused_changes(directory, job.get("reused", []), {}):
+            raise ValueError("The selected previous report changed or is missing. Confirm reuse again: "
+                             + ", ".join(changed_reports))
+        sources = {key: files[key] for key in job["hashes"]}
+        fingerprints = hashes(sources)
+        if job["hashes"] != fingerprints:
             raise ValueError("Source files changed during analysis. Inspect changes and ask how to proceed.")
+        warnings, provenance = capture_state(folder, manifest, sources, fingerprints, job["range"])
+        changed, unverified = capture_differences(job, warnings, provenance)
+        if changed or unverified:
+            raise ValueError("Capture provenance changed or could not be verified for "
+                             + ", ".join(changed + unverified) + ". Inspect and prepare the analysis again.")
         if changes := availability_changes(job, availability):
             raise ValueError("Source availability changed during analysis: " + ", ".join(changes) + ". Inspect again.")
         stamps = [frame_times[p] for p in files["frames"]] if "frames" in job["hashes"] else []

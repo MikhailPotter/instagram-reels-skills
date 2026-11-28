@@ -164,6 +164,7 @@ class BreakdownTests(unittest.TestCase):
         header, body = path.read_text().split("\n", 1)
         metadata = json.loads(header[len(analysis_packet.HEADER):-4])
         metadata.pop("frame_times", None)
+        metadata.pop("capture_provenance", None)
         path.write_text(analysis_packet.HEADER + json.dumps(metadata) + " -->\n" + body)
         previous = self.packet("inspect")["reports"][0]
         self.assertEqual(previous["unverified_sources"], ["frame_times"])
@@ -199,6 +200,72 @@ class BreakdownTests(unittest.TestCase):
         history = {r["file"]: r["changed_sources"] for r in self.packet("inspect")["reports"]}
         self.assertIn("audio_removed_by_instagram", history[sound.name])
         self.assertEqual(history[visuals.name], [])
+        with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+            self.save()
+
+    def test_scoped_capture_provenance_must_match_the_state_accepted_at_prepare(self):
+        manifest = self.folder / "manifest.json"
+        source_digest = hashlib.sha256((self.folder / "media.mp4").read_bytes()).hexdigest()
+        self.manifest["speech"]["key"] = [2, source_digest]
+        manifest.write_text(json.dumps(self.manifest))
+        self.prepare("visuals=brief")
+        visual = self.save()
+        self.prepare("structure=brief")
+        speech = self.save()
+        self.manifest["speech"]["key"][1] = "old-source-A"
+        manifest.write_text(json.dumps(self.manifest))
+        inspected = self.packet("inspect")
+        changes = {r["file"]: r["changed_sources"] for r in inspected["reports"]}
+        self.assertIn("speech", inspected["capture_changes"])
+        self.assertEqual(changes[speech.name], ["speech"])
+        self.assertEqual(changes[visual.name], [])
+        with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+            self.save()
+
+        self.manifest["speech"].pop("key")
+        manifest.write_text(json.dumps(self.manifest))
+        changes = {r["file"]: r["changed_sources"] for r in self.packet("inspect")["reports"]}
+        self.assertEqual(changes[speech.name], ["speech"])
+        self.manifest["speech"]["key"] = [2, "old-source-A"]
+        manifest.write_text(json.dumps(self.manifest))
+        self.packet("prepare", "--question", "Use this transcript", "--executor", "agent",
+                    "--direction", "structure=brief", "--language", "English", "--job", self.job, "--accept-changed")
+        accepted = self.save()
+        changes = {r["file"]: r["changed_sources"] for r in self.packet("inspect")["reports"]}
+        self.assertEqual(changes[accepted.name], [])
+        header, body = accepted.read_text().split("\n", 1)
+        legacy_meta = json.loads(header[len(analysis_packet.HEADER):-4])
+        legacy_meta.pop("capture_provenance")
+        legacy = accepted.with_name("legacy.md")
+        legacy.write_text(analysis_packet.HEADER + json.dumps(legacy_meta) + " -->\n" + body)
+        previous = next(r for r in self.packet("inspect")["reports"] if r["file"] == legacy.name)
+        self.assertEqual(previous["changed_sources"], [])
+        self.assertEqual(previous["unverified_sources"], ["speech"])
+        self.manifest["speech"]["key"][1] = "old-source-B"
+        manifest.write_text(json.dumps(self.manifest))
+        changes = {r["file"]: r["changed_sources"] for r in self.packet("inspect")["reports"]}
+        self.assertEqual(changes[accepted.name], ["speech"])
+        with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+            self.save()
+    def test_partial_reuse_history_identifies_the_changed_or_missing_dependency(self):
+        self.prepare("visuals=brief")
+        self.body.write_text("First finding.\nSecond finding.")
+        source = self.save()
+        independent = self.save()
+        self.packet("prepare", "--question", "Revise first finding", "--executor", "agent", "--direction",
+                    "visuals=brief", "--language", "English", "--job", self.job, "--reused", source.name + ":7-7")
+        derived = self.save()
+        def changes():
+            return {r["file"]: r["changed_sources"] for r in self.packet("inspect")["reports"]}
+        self.assertEqual(changes()[derived.name], [])
+        original = source.read_text()
+        source.write_text(original.replace("First finding.", "Updated finding."))
+        self.assertEqual(changes()[derived.name], ["reused:" + source.name])
+        self.assertEqual(changes()[independent.name], [])
+        source.write_text(original)
+        self.assertEqual(changes()[derived.name], [])
+        source.unlink()
+        self.assertEqual(changes()[derived.name], ["reused:" + source.name])
         with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
             self.save()
 
