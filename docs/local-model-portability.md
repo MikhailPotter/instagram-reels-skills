@@ -14,7 +14,7 @@ Start with Linux x86-64 on CPU. Include WSL2 as a separate verification environm
 
 ## CPU smoke test
 
-On 28 November 2026 the pinned weights ran through llama.cpp b12816 on an Apple M2 CPU with `--device none -ngl 0` and `--no-mmproj-offload` for the projector. The image executable identified a solid blue frame correctly. The text completion executable answered a short question. The audio executable accepted a one-second 880 Hz sine wave but incorrectly reported speech. This establishes that these binaries run on this CPU. It also gives the audio evaluation a reproducible negative example. Linux x86-64, WSL2 and CUDA still need their own runs.
+On 28 November 2026 the pinned weights ran through llama.cpp b12816 on an Apple M2 CPU with `--device none -ngl 0` and `--no-mmproj-offload` for the projector. The image executable identified a solid blue frame correctly. The text completion executable answered a short question. The audio executable accepted a one-second 880 Hz sine wave but incorrectly reported speech. This establishes that these binaries run on this CPU. It also gives the audio evaluation a reproducible negative example. The [Docker run](../prototypes/linux-cpu/README.md#observed-run) exercises Linux x86-64 binaries under emulation. Native x86-64 hardware, WSL2 and CUDA still need their own runs.
 
 ## Integration and acceptance
 

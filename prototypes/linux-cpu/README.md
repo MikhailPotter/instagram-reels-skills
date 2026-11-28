@@ -34,3 +34,19 @@ python3 prototypes/linux-cpu/run.py /path/to/reel.mp4 \
 Set `--language en` or `--language ru` to supply the spoken language. The default is automatic detection. Both containers run with networking disabled. The runner sends the JPEG, audio excerpt and text to Gemma over its container-local loopback through `docker compose exec`. Each invocation owns and stops its own containers.
 
 The new directory contains `speech.srt`, Whisper's raw `speech.json`, the exact `frame.jpg` and `opening.wav` sent to Gemma, and `result.json` with answers, timings, sampled interval, image and weight digests. `gemma_cgroup_peak_bytes` includes the Linux file cache when the engine provides cgroup v2 peak accounting. Stage timings include container and client overhead. The start timer ends when Gemma reports ready. The first image request also pays the cost of lazily loaded pages. The prototype caps each image at 140 vision tokens to bound CPU time. Check small on-screen text against the saved full-resolution frame.
+
+## Observed run
+
+On 28 November 2026 both Linux amd64 images ran offline under Docker Desktop emulation on an Apple M2. The Linux VM had 8 virtual CPUs and 7.65 GiB of memory. Both engines used four inference threads. The final run used a clean clone and a local English Reel (`C8ruVuDsaby`, SHA-256 `90212738706f8eb3de943df164acd914a34bafa92323064711687f91a3a5ab81`). The video stream lasted 16.400 s. Language was set to `en`.
+
+| Timed stage | Seconds |
+|---|---:|
+| Whisper, full video | 14.67 |
+| Start Gemma and wait for readiness | 17.02 |
+| Gemma, frame at 1.000 s | 118.79 |
+| Gemma, original audio from 0 to 4 s | 65.34 |
+| Gemma, text synthesis | 98.03 |
+
+Timed stages totaled 313.85 s. The Gemma container reached 7.14 GiB including file cache. Weight verification, media preparation and teardown are outside those timings. A preceding run on the same clip used the runtime's default image budget and took 357.48 s for the frame. Both runs read the teenage-apps caption and its Part 2 label correctly. These are measurements of emulation on this host. Throughput on native Linux x86-64 and accuracy across other clips or languages still require separate measurements.
+
+Whisper produced six segments covering 0.000–16.400 s. Its transcript agrees with the archived transcript about the dorm Wi-Fi feature and local news coverage. One material difference is `the Apple automatically tell you` where the archive has `the app would automatically tell you`. Gemma identified the subject of the opening from audio alone. Its synthesis described the Android app and the use of dorm Wi-Fi to identify friends in their rooms. The frame, audio excerpt and SRT were byte-identical between runs.
