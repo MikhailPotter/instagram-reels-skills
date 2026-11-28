@@ -24,7 +24,7 @@ services:
       --host 127.0.0.1 --port 8080
       --device none -ngl 0 --no-mmproj-offload
       --ctx-size 4096 --parallel 1 --batch-size 128 --ubatch-size 64
-      --threads 4 --no-warmup
+      --threads 4 --no-warmup --image-max-tokens 140
     healthcheck:
       test: [CMD, curl, --fail, --silent, --max-time, "3", http://127.0.0.1:8080/health]
       interval: 5s
