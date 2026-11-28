@@ -72,35 +72,32 @@ def _is_archive(path, scope):
 
 
 def _pick(parent, scope, name, preferred):
-    if name and (Path(name).name != name or name.startswith((".", "@")) or
-                 "\\" in name or not name.strip() or any(ord(c) < 32 for c in name)):
-        raise ValueError("Choose a single visible folder name.")
+    if name is not None:
+        if (Path(name).name != name or name.startswith((".", "@")) or
+                "\\" in name or not name.strip() or any(ord(c) < 32 for c in name)):
+            raise ValueError("Choose a single visible folder name.")
+        destination = parent / name
+        if _is_archive(destination, scope):
+            return destination
+        if destination.is_symlink() or (destination.exists() and
+                (not destination.is_dir() or any(destination.iterdir()))):
+            raise ValueError("That name is already in use. Choose an existing Reel archive or an empty folder.")
+        destination.mkdir(parents=True, exist_ok=True)
+        write_json(destination / MARKER, {"version": 1, "scope": scope})
+        return destination
     if preferred:
         if _is_archive(preferred, scope):
             return preferred
-        if name is None:
-            raise ValueError("The selected archive was moved or is unavailable. Restore it or select its scope and folder explicitly.")
+        raise ValueError("The selected archive was moved or is unavailable. Restore it or select its scope and folder explicitly.")
     found = []
     if parent.is_dir():
         found = sorted(p for p in parent.iterdir() if not p.name.startswith(".") and _is_archive(p, scope))
     if len(found) == 1:
         return found[0]
     if found:
-        if name and parent / name in found:
-            return parent / name
         raise Choice("archive_name", "Which existing archive should this project use?", [p.name for p in found])
-    if name is None:
-        raise Choice("archive_name", "What should we call the new archive folder?",
-                     [DEFAULT_NAME, "Enter a different name"], scope=scope)
-    destination = parent / name
-    if _is_archive(destination, scope):
-        return destination
-    if destination.is_symlink() or (destination.exists() and
-            (not destination.is_dir() or any(destination.iterdir()))):
-        raise ValueError("That name is already in use. Choose an existing Reel archive or an empty folder.")
-    destination.mkdir(parents=True, exist_ok=True)
-    write_json(destination / MARKER, {"version": 1, "scope": scope})
-    return destination
+    raise Choice("archive_name", "What should we call the new archive folder?",
+                 [DEFAULT_NAME, "Enter a different name"], scope=scope)
 
 
 def select_archive(project, scope=None, name=None):

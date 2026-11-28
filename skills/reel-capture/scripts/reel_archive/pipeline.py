@@ -1,5 +1,7 @@
 """Build or resume one Reel packet within a selected archive."""
 
+import hashlib
+import os
 import shutil
 import tempfile
 from datetime import datetime, timezone
@@ -39,6 +41,35 @@ def _media(folder, state):
     return None
 
 
+def _preserve_edit(path, expected_hash, replacement_hash):
+    """Keep an edited file before atomically publishing its replacement."""
+    if path.is_symlink():
+        raise ValueError(f"Cannot rebuild {path.name} over a symbolic link.")
+    if not path.exists():
+        return
+    current = digest(path)
+    if current in (expected_hash, replacement_hash):
+        return
+    backup = path.with_name(path.name + ".before-rebuild")
+    while True:
+        try:
+            output = backup.open("xb")
+        except FileExistsError:
+            if not backup.is_symlink() and backup.is_file() and digest(backup) == current:
+                return
+            backup = backup.with_name(backup.name + "~")
+            continue
+        try:
+            with output, path.open("rb") as original:
+                shutil.copyfileobj(original, output)
+                output.flush()
+                os.fsync(output.fileno())
+        except BaseException:
+            backup.unlink(missing_ok=True)
+            raise
+        return
+
+
 def process(root, args, identity=None):
     code, url = identity or source.canonical(args.url)
     locks = root / ".locks"
@@ -64,6 +95,19 @@ def _process(root, code, request_url, args):
             context["last_attempt"] = history[-1]
         raise Choice("statistics", "Use saved statistics or fetch the latest statistics?",
                      ["saved", "refresh"], **context)
+    try:
+        last = read_json(folder / "manifest.json", {}) if folder else {}
+    except ValueError:
+        last = {}
+    if not isinstance(last, dict):
+        last = {}
+    previous_card_hash = last.get("card_sha256")
+    if previous_card_hash is None and last and history:
+        # Older packets have no card checksum. Recreate the previous index before refreshing counts.
+        try:
+            previous_card_hash = hashlib.sha256(card(last, history).encode("utf-8")).hexdigest()
+        except (KeyError, TypeError, ValueError, AttributeError):
+            pass  # A card whose original cannot be reconstructed is preserved on replacement.
     stored = meta.get("media", {})
     media = _media(folder, stored)
     notes = []
@@ -97,6 +141,8 @@ def _process(root, code, request_url, args):
             staged = Path(work) / ("verified" + extension)
             shutil.copyfile(incoming, staged)
             fingerprint = digest(staged)
+            expected = stored.get("sha256") if stored.get("file") == media.name else None
+            _preserve_edit(media, expected, fingerprint)
             staged.replace(media)
             stored = dict(file=media.name, sha256=fingerprint, **details)
         elif stored.get("probe_revision") != source.PROBE_REVISION:
@@ -116,12 +162,6 @@ def _process(root, code, request_url, args):
         write_json(folder / "statistics.json", history)
 
     media_key = stored["sha256"]
-    try:
-        last = read_json(folder / "manifest.json", {})
-    except ValueError:
-        last = {}
-    if not isinstance(last, dict):
-        last = {}
     saved_settings = last.get("settings", {})
     # Initial packets stored the user's choices in the independent stage keys.
     old_visual = last.get("visual", {}).get("key", [])
@@ -170,8 +210,12 @@ def _process(root, code, request_url, args):
                 "metadata": metadata, "media": stored, "statistics": "statistics.json",
                 "settings": {"ocr_language": languages, "model": model},
                 "visual": visuals, "speech": speech, "notes": notes}
+    content = card(manifest, history)
+    manifest["card_sha256"] = hashlib.sha256(content.encode("utf-8")).hexdigest()
+    index = folder / "index.md"
+    _preserve_edit(index, previous_card_hash, manifest["card_sha256"])
+    write_text(index, content)
     write_json(folder / "manifest.json", manifest)
-    write_text(folder / "index.md", card(manifest, history))
     return {"status": manifest["status"], "shortcode": code, "card": str(folder / "index.md"),
             "manifest": str(folder / "manifest.json"), "speech": speech["status"], "visual": visuals["status"],
             "statistics_status": measurement.get("reason") or measurement["status"]}

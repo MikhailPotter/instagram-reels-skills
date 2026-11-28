@@ -1,15 +1,18 @@
 import json
+import io
 import subprocess
 import os
 import sys
 import tempfile
 import unittest
 from argparse import Namespace
+from contextlib import redirect_stdout
 from pathlib import Path
 from unittest.mock import patch
 
 SCRIPTS = Path(__file__).resolve().parents[1] / "skills/reel-capture/scripts"
 sys.path.insert(0, str(SCRIPTS))
+import archive_reel
 from reel_archive import archive, pipeline, source
 from reel_archive.speech import DEFAULT_MODEL
 
@@ -39,8 +42,28 @@ class ArchiveChoiceTests(unittest.TestCase):
         self.assertEqual(root, self.project / "my reels")
         self.assertEqual(archive.select_archive(self.project), root)
         (self.project / archive.PROJECT_CONFIG).unlink()
-        self.assertEqual(archive.select_archive(self.project, "project", "video_archive"), root)
+        self.assertEqual(archive.select_archive(self.project, "project"), root)
         self.assertFalse((self.project / "video_archive").exists())
+
+    def test_settings_switches_to_the_explicit_archive_name(self):
+        settings = SCRIPTS.parents[1] / "reels-settings/scripts/preferences.py"
+        command = [sys.executable, str(settings), "--project", str(self.project), "archive", "project"]
+        original = archive.select_archive(self.project, "project", "original")
+        note = original / "notes.txt"
+        note.write_text("keep the old archive")
+        result = json.loads(subprocess.check_output([*command, "--name", "new campaign"]))
+        new_root = self.project / "new campaign"
+        self.assertEqual(result["archive"]["path"], str(new_root))
+        self.assertEqual(archive.select_archive(self.project), new_root)
+        self.assertTrue((new_root / archive.MARKER).is_file())
+        self.assertEqual(note.read_text(), "keep the old archive")
+        occupied = self.project / "occupied"
+        occupied.mkdir()
+        (occupied / "personal.txt").write_text("keep")
+        refused = subprocess.run([*command, "--name", "occupied"], capture_output=True)
+        self.assertNotEqual(refused.returncode, 0)
+        self.assertEqual(archive.select_archive(self.project), new_root)
+        self.assertEqual((occupied / "personal.txt").read_text(), "keep")
 
     def test_shared_registration_reused_by_another_project_only_after_choosing(self):
         selected = archive.select_archive(self.project, "shared", "shared reels")
@@ -109,6 +132,67 @@ class PacketTests(unittest.TestCase):
 
     def run_item(self):
         return pipeline.process(self.root, self.args)
+
+    def capture(self, *options):
+        with redirect_stdout(io.StringIO()) as output:
+            status = archive_reel.main([self.args.url, "--project", str(self.project), *options])
+        return status, json.loads(output.getvalue())
+
+    def test_edited_card_survives_refresh_and_later_retries(self):
+        status, receipt = self.capture()
+        self.assertEqual(status, 0)
+        card = Path(receipt["card"])
+        edited = card.read_bytes() + b"\nEditor's notes\r\n"
+        card.write_bytes(edited)
+        occupied = card.with_name("index.md.before-rebuild")
+        occupied.write_bytes(b"older notes")
+        self.views = 83
+        self.assertEqual(self.capture("--stats", "refresh")[0], 0)
+        self.assertIn("| Views | 83 |", card.read_text())
+        self.assertEqual(occupied.read_bytes(), b"older notes")
+        self.assertEqual(card.with_name("index.md.before-rebuild~").read_bytes(), edited)
+        self.views = 84
+        self.assertEqual(self.capture("--stats", "refresh")[0], 0)
+        self.assertEqual(self.capture("--stats", "saved")[0], 0)
+        self.assertEqual(len(list(card.parent.glob("index.md.before-rebuild*"))), 2)
+
+    def test_first_refresh_of_an_older_archive_only_backs_up_edited_cards(self):
+        for code, was_edited in (("OldClean", False), ("OldEdited", True)):
+            with self.subTest(code=code):
+                self.args.url = f"https://www.instagram.com/reel/{code}/"
+                self.views = 1
+                _, receipt = self.capture()
+                card = Path(receipt["card"])
+                manifest = Path(receipt["manifest"])
+                legacy = json.loads(manifest.read_text())
+                legacy.pop("card_sha256", None)
+                manifest.write_text(json.dumps(legacy))
+                if was_edited:
+                    card.write_text("A personal note from before the update.")
+                self.views = 2
+                self.assertEqual(self.capture("--stats", "refresh")[0], 0)
+                self.assertIn("| Views | 2 |", card.read_text())
+                backup = card.with_name("index.md.before-rebuild")
+                self.assertEqual(backup.exists(), was_edited)
+                if was_edited:
+                    self.assertEqual(backup.read_text(), "A personal note from before the update.")
+
+    def test_media_repair_preserves_edits_after_failed_and_successful_downloads(self):
+        _, receipt = self.capture()
+        media = Path(receipt["card"]).parent / "media.mp4"
+        media.write_bytes(b"personal video cut")
+        occupied = media.with_name("media.mp4.before-rebuild")
+        occupied.write_bytes(b"previous cut")
+        self.fetch.side_effect = source.SourceError("network_error", "Offline")
+        self.assertEqual(self.capture("--stats", "saved")[0], 1)
+        self.assertEqual(media.read_bytes(), b"personal video cut")
+        self.fetch.side_effect = self.fake_fetch
+        self.assertEqual(self.capture("--stats", "saved")[0], 0)
+        self.assertEqual(media.read_bytes(), b"example")
+        self.assertEqual(occupied.read_bytes(), b"previous cut")
+        self.assertEqual(media.with_name("media.mp4.before-rebuild~").read_bytes(), b"personal video cut")
+        self.assertEqual(self.capture("--stats", "saved")[0], 0)
+        self.assertEqual(len(list(media.parent.glob("media.mp4.before-rebuild*"))), 2)
 
     def test_aliases_stats_history_unknown_author_and_reuse(self):
         first = self.run_item()
