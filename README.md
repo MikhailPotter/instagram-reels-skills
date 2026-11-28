@@ -80,7 +80,7 @@ Choose the publication analyst and profile reviewer independently in Reels Setti
 
 ## Development
 
-The [local model portability proposal](docs/local-model-portability.md) describes candidate speech and multimodal runtimes for Linux and the checks needed to support them.
+The [Linux CPU prototype](prototypes/linux-cpu/README.md) runs a local clip through whisper.cpp and Gemma in Docker. The [portability notes](docs/local-model-portability.md) compare runtime choices and describe the remaining validation.
 
 The shared workflow installs the suite into the shared skills directory of an empty project and starts the command-line helpers. It also checks each skill's metadata and local Markdown links, and runs the offline tests on Linux with Python 3.11 and 3.12. To run the Python checks locally, use a development environment with FFmpeg, Tesseract English data and Poppler installed. Media tests generate synthetic clips.
 
