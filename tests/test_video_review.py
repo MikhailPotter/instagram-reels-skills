@@ -7,7 +7,7 @@ import unittest
 from pathlib import Path
 
 
-CLI = Path(__file__).resolve().parents[1] / "standalone/video-review/scripts/video_review.py"
+CLI = Path(__file__).resolve().parents[1] / "skills/video-review/scripts/video_review.py"
 
 
 @unittest.skipUnless(shutil.which("ffmpeg") and shutil.which("ffprobe"), "FFmpeg required")

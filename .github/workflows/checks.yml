@@ -34,9 +34,10 @@ jobs:
           git -C source checkout --detach "$GITHUB_SHA"
           mkdir project
           cd project
-          npx --yes skills@1.9.1 add ../source --skill reel-capture reel-breakdown reels-settings profile-review -a universal -y
+          npx --yes skills@1.9.1 add ../source --skill reel-capture reel-breakdown reels-settings profile-review video-review -a universal -y
+          mv ../source ../relocated-source
           test -f .agents/skills/reel-capture/references/setup.md
-          for skill in reel-capture reel-breakdown reels-settings profile-review; do
+          for skill in reel-capture reel-breakdown reels-settings profile-review video-review; do
             test -f ".agents/skills/$skill/SKILL.md"
           done
           python3 .agents/skills/reels-settings/scripts/preferences.py --project "$PWD" show
@@ -44,6 +45,7 @@ jobs:
           python3 .agents/skills/reel-breakdown/scripts/analyze.py --help
           python3 .agents/skills/profile-review/scripts/review.py --help
           python3 .agents/skills/profile-review/scripts/evaluate.py --help
+          python3 .agents/skills/video-review/scripts/video_review.py --help
           cd .agents/skills/reel-capture
           python3 scripts/setup.py install --system --ocr-language eng
           PIP_NO_INDEX=1 HF_HUB_OFFLINE=1 python3 scripts/setup.py install --core-only

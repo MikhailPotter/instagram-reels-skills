@@ -1,16 +1,16 @@
 # Instagram Reels Skills
 
-[Reel Capture](skills/reel-capture/SKILL.md) archives a Reel with its video, available statistics, original-language subtitles and timestamped frames. [Reel Breakdown](skills/reel-breakdown/SKILL.md) analyzes one Reel or time range. [Profile Review](skills/profile-review/SKILL.md) compares publications and saves dated reports, and [Reels Settings](skills/reels-settings/SKILL.md) manages archive and analysis preferences.
+[Reel Capture](skills/reel-capture/SKILL.md) archives a Reel with its video, available statistics, original-language subtitles and timestamped frames. [Reel Breakdown](skills/reel-breakdown/SKILL.md) analyzes one Reel or time range. [Profile Review](skills/profile-review/SKILL.md) compares publications and saves dated reports, and [Reels Settings](skills/reels-settings/SKILL.md) manages archive and analysis preferences. [Video Review](skills/video-review/SKILL.md) prepares a local video or supported URL for review with timestamped frames, subtitles and optional OCR.
 
 ## Install
 
-Install the four skills with the [Skills CLI](https://github.com/vercel-labs/skills). You need Node.js 22.20 or later and a GitHub account with access to this private repository. Use your existing Git credentials, GitHub CLI login or SSH key.
+Install all five skills with the [Skills CLI](https://github.com/vercel-labs/skills). You need Node.js 22.20 or later and a GitHub account with access to this private repository. Use your existing Git credentials, GitHub CLI login or SSH key.
 
 ```sh
-npx skills add MikhailPotter/instagram-reels-skills -g --skill reel-capture reel-breakdown reels-settings profile-review
+npx skills add MikhailPotter/instagram-reels-skills -g --skill reel-capture reel-breakdown reels-settings profile-review video-review
 ```
 
-For Capture alone, use `--skill reel-capture`. Profile Review uses Breakdown and Settings. All three use the archive helpers bundled with Capture. Choose your coding agent in the installer. For a project-only install, run the command in the project directory and omit `-g`. To update, run the same install command again.
+For the four Instagram workflows, omit `video-review` from the list. Video Review can also be installed on its own with `--skill video-review`. For Capture alone, use `--skill reel-capture`. Profile Review uses Breakdown and Settings. All three use the archive helpers bundled with Capture. Choose your coding agent in the installer. For a project-only install, run the command in the project directory and omit `-g`. To update, run the same install command again.
 
 If you previously linked `archive-reel` manually, remove the old link from your agent's skills directory after installing Reel Capture. Your existing Reel folders and saved archive choice work with the new name.
 
@@ -79,8 +79,6 @@ The optional public catalog and carousel downloader uses Instaloader. Install it
 Choose the publication analyst and profile reviewer independently in Reels Settings. For example, analyze Reels and carousel slides locally with Gemma and have the current agent synthesize their reports. You also choose which role checks disputed evidence.
 
 ## Development
-
-[Video Review](standalone/video-review/SKILL.md) is a separate helper for local videos and supported links. Its interval and frame commands are tested alongside the four Instagram skills.
 
 The [local model portability proposal](docs/local-model-portability.md) describes candidate speech and multimodal runtimes for Linux and the checks needed to support them.
 

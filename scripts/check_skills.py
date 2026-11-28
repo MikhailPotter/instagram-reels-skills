@@ -47,7 +47,6 @@ def check(root):
     skills = sorted(p for p in (root / "skills").iterdir() if p.is_dir() and not p.name.startswith("."))
     if not skills:
         yield "skills/: no skills found"
-    skills.append(root / "standalone/video-review")
     documents = [root / "README.md"]
     for skill in skills:
         if not (skill / "SKILL.md").is_file():
