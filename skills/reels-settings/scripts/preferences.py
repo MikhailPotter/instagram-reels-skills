@@ -39,7 +39,7 @@ def read_preferences(path):
     return data
 
 
-def show(project):
+def effective_preferences(project):
     result = {k: {"value": v, "source": "default"} for k, v in DEFAULTS.items()}
     for level, path in locations(project).items():
         data = read_preferences(path)
@@ -52,13 +52,17 @@ def show(project):
                 if data[key] not in options:
                     raise ValueError(f"Invalid {key} in {path}")
                 result[key] = {"value": data[key], "source": level}
+    # Keep the original CLI receipt readable by previously installed clients.
+    result["executor"] = result[PUBLICATION].copy()
+    return result
+
+
+def show(project):
+    result = effective_preferences(project)
     archive = read_json(project / PROJECT_CONFIG)
     if archive and archive["scope"] == "project":
         archive["path"] = str(project / Path(archive["path"]).name)
-    # Keep the original CLI receipt readable by previously installed clients.
-    result["executor"] = result[PUBLICATION].copy()
-    result["archive"] = archive
-    return result
+    return {**result, "archive": archive}
 
 
 def edit(project, level, key, value):
@@ -98,21 +102,28 @@ def main():
     archive.add_argument("scope", choices=["project", "shared", "reset"])
     archive.add_argument("--name")
     args = parser.parse_args()
+    if args.command == "archive" and args.scope == "reset" and args.name is not None:
+        archive.error("--name requires project or shared scope.")
     project = args.project.resolve(strict=True)
     if not project.is_dir():
         parser.error("Project must be a directory.")
     try:
-        if args.command in ("set", "reset"):
-            edit(project, args.level, args.key, getattr(args, "value", None))
-        elif args.command.startswith("depth-"):
-            edit(project, "project", "confirm_next_depth", True if args.command == "depth-once" else None)
-        elif args.command == "archive":
+        if args.command == "archive":
+            result = effective_preferences(project)
             if args.scope == "reset":
                 with lock(project / ".reel-archive.lock"):
                     (project / PROJECT_CONFIG).unlink(missing_ok=True)
+                result["archive"] = None
             else:
-                select_archive(project, args.scope, args.name)
-        print(json.dumps(show(project), ensure_ascii=False))
+                path = select_archive(project, args.scope, args.name)
+                result["archive"] = {"version": 1, "scope": args.scope, "path": str(path)}
+        else:
+            if args.command in ("set", "reset"):
+                edit(project, args.level, args.key, getattr(args, "value", None))
+            elif args.command.startswith("depth-"):
+                edit(project, "project", "confirm_next_depth", True if args.command == "depth-once" else None)
+            result = show(project)
+        print(json.dumps(result, ensure_ascii=False))
     except Choice as choice:
         print(json.dumps(choice.receipt))
         raise SystemExit(3)

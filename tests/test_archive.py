@@ -77,6 +77,40 @@ class ArchiveChoiceTests(unittest.TestCase):
         self.assertEqual(archive.select_archive(second), isolated)
         self.assertNotEqual(selected, isolated)
 
+    def test_named_reset_rejects_conflict_and_preserves_archive_choice(self):
+        settings = SCRIPTS.parents[1] / "reels-settings/scripts/preferences.py"
+        command = [sys.executable, str(settings), "--project", str(self.project)]
+        original = archive.select_archive(self.project, "project", "one")
+        conflict = subprocess.run([*command, "archive", "reset", "--name", "two"],
+                                  capture_output=True, text=True)
+        self.assertEqual(conflict.returncode, 2)
+        self.assertIn("--name", conflict.stderr)
+        shown = json.loads(subprocess.check_output([*command, "show"]))
+        self.assertEqual(shown["archive"]["path"], str(original))
+        reset = json.loads(subprocess.check_output([*command, "archive", "reset"]))
+        self.assertIsNone(reset["archive"])
+
+    def test_invalid_preferences_do_not_commit_an_archive_change(self):
+        settings = SCRIPTS.parents[1] / "reels-settings/scripts/preferences.py"
+        command = [sys.executable, str(settings), "--project", str(self.project)]
+        original = archive.select_archive(self.project, "project", "one")
+        preferences_file = self.project / ".reels-preferences.json"
+        preferences_file.write_text('{"depth":"invalid"}')
+        failed = subprocess.run([*command, "archive", "project", "--name", "next"],
+                                capture_output=True, text=True)
+        self.assertNotEqual(failed.returncode, 0)
+        self.assertIn("depth", failed.stderr)
+        self.assertEqual(archive.select_archive(self.project), original)
+        self.assertFalse((self.project / "next").exists())
+
+    def test_reset_can_recover_an_unreadable_archive_choice(self):
+        settings = SCRIPTS.parents[1] / "reels-settings/scripts/preferences.py"
+        (self.project / archive.PROJECT_CONFIG).write_text("{broken")
+        reset = json.loads(subprocess.check_output(
+            [sys.executable, str(settings), "--project", str(self.project), "archive", "reset"]))
+        self.assertIsNone(reset["archive"])
+        self.assertFalse((self.project / archive.PROJECT_CONFIG).exists())
+
     def test_existing_non_archive_contents_are_preserved(self):
         destination = self.project / "video_archive"
         destination.mkdir()
