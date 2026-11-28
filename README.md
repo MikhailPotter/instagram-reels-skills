@@ -4,7 +4,7 @@
 
 ## Install
 
-Install all five skills with the [Skills CLI](https://github.com/vercel-labs/skills). You need Node.js 22.20 or later and a GitHub account with access to this private repository. Use your existing Git credentials, GitHub CLI login or SSH key.
+Install all five skills with the [Skills CLI](https://github.com/vercel-labs/skills). You need Node.js 22.20 or later.
 
 ```sh
 npx skills add MikhailPotter/instagram-reels-skills -g --skill reel-capture reel-breakdown reels-settings profile-review video-review
@@ -80,7 +80,7 @@ Choose the publication analyst and profile reviewer independently in Reels Setti
 
 ## Development
 
-The [Linux CPU prototype](prototypes/linux-cpu/README.md) runs a local clip through whisper.cpp and Gemma in Docker. The [portability notes](docs/local-model-portability.md) compare runtime choices and describe the remaining validation.
+Apple Silicon is the supported platform for integrated local inference with Parakeet and Gemma.
 
 The shared workflow installs the suite into the shared skills directory of an empty project and starts the command-line helpers. It also checks each skill's metadata and local Markdown links, and runs the offline tests on Linux with Python 3.11 and 3.12. To run the Python checks locally, use a development environment with FFmpeg, Tesseract English data and Poppler installed. Media tests generate synthetic clips.
 
@@ -97,3 +97,7 @@ To exercise real speech inference on Apple Silicon, complete [local setup](skill
 ```
 
 The smoke test synthesizes a short phrase with the local macOS Samantha voice and checks the words, subtitle timing and pinned Parakeet Ultra revision. In GitHub Actions, run **Checks** manually on the default branch and select **Run offline Parakeet Ultra inference**. The job uses a self-hosted Apple Silicon Mac labeled `parakeet-ultra`. Prepare its FFmpeg, voice and model cache as above and set the repository Actions variable `PARAKEET_PYTHON` to the absolute path of its prepared Python environment outside the checkout.
+
+## Contributing and license
+
+See the [contribution guide](CONTRIBUTING.md) for bug reports, pull requests and checks. The project uses the [MIT License](LICENSE). Separately downloaded models and third-party tools have their own licenses.
