@@ -1,16 +1,16 @@
 # Instagram Reels Skills
 
-[Reel Capture](skills/reel-capture/SKILL.md) turns an Instagram Reel link into a local folder with the video, available statistics, original-language subtitles and timestamped frames. Open its index to read the caption, inspect the frames and see which metrics Instagram returned.
+[Reel Capture](skills/reel-capture/SKILL.md) archives a Reel with its video, available statistics, original-language subtitles and timestamped frames. [Reel Breakdown](skills/reel-breakdown/SKILL.md) analyzes one Reel or time range. [Profile Review](skills/profile-review/SKILL.md) compares publications and saves dated reports, and [Reels Settings](skills/reels-settings/SKILL.md) manages archive and analysis preferences.
 
 ## Install
 
-Install Reel Capture with the [Skills CLI](https://github.com/vercel-labs/skills). You need Node.js 22.20 or later and a GitHub account with access to this private repository. Use your existing Git credentials, GitHub CLI login or SSH key.
+Install the four skills with the [Skills CLI](https://github.com/vercel-labs/skills). You need Node.js 22.20 or later and a GitHub account with access to this private repository. Use your existing Git credentials, GitHub CLI login or SSH key.
 
 ```sh
-npx skills add MikhailPotter/instagram-reels-skills -g --skill reel-capture
+npx skills add MikhailPotter/instagram-reels-skills -g --skill reel-capture reel-breakdown reels-settings profile-review
 ```
 
-Choose your coding agent in the installer. For a project-only install, run the command in the project directory and omit `-g`. To update, run the same install command again.
+For Capture alone, use `--skill reel-capture`. Profile Review uses Breakdown and Settings. All three use the archive helpers bundled with Capture. Choose your coding agent in the installer. For a project-only install, run the command in the project directory and omit `-g`. To update, run the same install command again.
 
 If you previously linked `archive-reel` manually, remove the old link from your agent's skills directory after installing Reel Capture. Your existing Reel folders and saved archive choice work with the new name.
 
@@ -62,12 +62,32 @@ Open **index.md** to read the original caption, see the latest counts, inspect s
 
 Speech subtitles preserve the spoken language. A separate visual pass attempts to recover burned-in captions and other on-screen text across the timeline. Its timestamps depend on sampling, and stylized captions can be missed or misclassified. Public statistics depend on what Instagram exposes. Sign-in uses only an explicitly supplied session. See the [archive format and CLI receipts](skills/reel-capture/references/archive.md).
 
+## Analyze a Reel
+
+Ask “Analyze the hook and editing from 0:08 to 0:15,” or “Break down this Reel” to choose several directions. [Reel Breakdown](skills/reel-breakdown/SKILL.md) checks the selected archive, captures missing Reels and saves each new report under the Reel’s `analysis/` folder. An explicit fresh analysis starts from the source material. For a previous report, choose whether to reuse or redo it.
+
+Use the current agent or run **Gemma 4 E4B** locally on Apple Silicon. The optional 6.15 GB download includes the vision and audio projector. The local runner uses the original video and a separate audio pass for relevant questions. [Local model setup](skills/reel-breakdown/local.md)
+
+Ask [Reels Settings](skills/reels-settings/SKILL.md) “Which archive and analysis settings am I using?” or “Always use detailed local analysis in this project.” It shows effective values and their origins. Changing archives leaves previous files in place.
+
+## Review a profile
+
+Ask “Review @username for the last month. Show statistics for all posts and Reels, analyze ten Reels, and look at both grids.” [Profile Review](skills/profile-review/SKILL.md) asks which sections and period to cover, inventories publications before sampling, and saves a dated report with linked details in the chosen archive. It accepts a public profile URL or handle, saved captures, and optional owner-provided Insights. Grid order comes from the displayed tab or a screenshot.
+
+The optional public catalog and carousel downloader uses Instaloader. Install it in the Capture environment with `~/.local/share/instagram-reels-skills/venv/bin/python -m pip install 'instaloader>=4.14,<5'`. Archive, browser-assisted and statistics-only workflows can use the review helper without this package.
+
+Choose the publication analyst and profile reviewer independently in Reels Settings. For example, analyze Reels and carousel slides locally with Gemma and have the current agent synthesize their reports. You also choose which role checks disputed evidence.
+
 ## Development
 
-The shared workflow installs Reel Capture into the shared skills directory of an empty project and starts its CLI. It also checks each skill's metadata and local Markdown links, and runs the offline tests on Linux with Python 3.11 and 3.12. To run the Python checks locally, use a development environment with FFmpeg, Tesseract English data and Poppler installed. Media tests generate synthetic clips.
+[Video Review](standalone/video-review/SKILL.md) is a separate helper for local videos and supported links. Its interval and frame commands are tested alongside the four Instagram skills.
+
+The [local model portability proposal](docs/local-model-portability.md) describes candidate speech and multimodal runtimes for Linux and the checks needed to support them.
+
+The shared workflow installs the suite into the shared skills directory of an empty project and starts the command-line helpers. It also checks each skill's metadata and local Markdown links, and runs the offline tests on Linux with Python 3.11 and 3.12. To run the Python checks locally, use a development environment with FFmpeg, Tesseract English data and Poppler installed. Media tests generate synthetic clips.
 
 ```sh
-python -m pip install yt-dlp PyYAML markdown-it-py
+python -m pip install yt-dlp PyYAML markdown-it-py 'instaloader>=4.14,<5'
 python scripts/check_skills.py
 python -m unittest discover -s tests -v
 ```

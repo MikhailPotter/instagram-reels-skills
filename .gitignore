@@ -4,4 +4,6 @@ __pycache__/
 .DS_Store
 .reel-archive.json
 .reel-archive.lock
+.reels-preferences.json
+.reels-preferences.lock
 video_archive/

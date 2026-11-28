@@ -9,6 +9,8 @@ On first use on a computer, on a setup request, or after a dependency failure, r
 
 Run `python3 scripts/setup.py install` for the selected setup. Include `--system` for approved system packages and keep any requested OCR languages. On Apple Silicon, mention the 2.51 GB download if the model is missing and offer `--core-only` to defer speech. If doctor reports inaccessible Metal, rerun the check with GPU access. Resume the original Reel request when ready.
 
+During initial setup, when Reel Breakdown is installed, also offer current-agent analysis, optional local Gemma 4 E4B on Apple Silicon, or asking each time. Offer to save `publication_analysis_engine` at project or computer scope using Reels Settings. For local selection, follow Reel Breakdown’s local setup. A deferred choice leaves the executor set to ask.
+
 Run [the capture CLI](scripts/archive_reel.py) from the installed skill directory with `--project` set to the user's project directory. Use the managed interpreter below or another configured Python 3.11+ interpreter.
 
 ```sh

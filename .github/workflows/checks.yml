@@ -24,13 +24,26 @@ jobs:
           python-version: "3.12"
       - name: Refresh the runner's system package index
         run: sudo apt-get update
-      - name: Install Reel Capture into an empty project
+      - name: Install the Reels skills into an empty project
         env:
           DISABLE_TELEMETRY: "1"
         run: |
           cd "$(mktemp -d)"
-          npx --yes skills@1.9.1 add "$GITHUB_WORKSPACE" --skill reel-capture -a universal -y
+          git clone --no-local --no-checkout "$GITHUB_WORKSPACE" source
+          git -C source fetch --depth=1 origin "$GITHUB_SHA"
+          git -C source checkout --detach "$GITHUB_SHA"
+          mkdir project
+          cd project
+          npx --yes skills@1.9.1 add ../source --skill reel-capture reel-breakdown reels-settings profile-review -a universal -y
           test -f .agents/skills/reel-capture/references/setup.md
+          for skill in reel-capture reel-breakdown reels-settings profile-review; do
+            test -f ".agents/skills/$skill/SKILL.md"
+          done
+          python3 .agents/skills/reels-settings/scripts/preferences.py --project "$PWD" show
+          python3 .agents/skills/reel-breakdown/scripts/analysis_packet.py --help
+          python3 .agents/skills/reel-breakdown/scripts/analyze.py --help
+          python3 .agents/skills/profile-review/scripts/review.py --help
+          python3 .agents/skills/profile-review/scripts/evaluate.py --help
           cd .agents/skills/reel-capture
           python3 scripts/setup.py install --system --ocr-language eng
           PIP_NO_INDEX=1 HF_HUB_OFFLINE=1 python3 scripts/setup.py install --core-only
@@ -50,7 +63,7 @@ jobs:
       - name: Install media tools
         run: sudo apt-get update && sudo apt-get install -y ffmpeg tesseract-ocr tesseract-ocr-eng fonts-dejavu-core poppler-utils
       - name: Install test dependencies
-        run: python -m pip install yt-dlp PyYAML markdown-it-py
+        run: python -m pip install yt-dlp PyYAML markdown-it-py 'instaloader>=4.14,<5'
       - name: Check all skill packages
         run: python scripts/check_skills.py
       - name: Run offline tests
