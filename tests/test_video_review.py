@@ -12,6 +12,29 @@ CLI = Path(__file__).resolve().parents[1] / "standalone/video-review/scripts/vid
 
 @unittest.skipUnless(shutil.which("ffmpeg") and shutil.which("ffprobe"), "FFmpeg required")
 class VideoReviewTests(unittest.TestCase):
+    def test_video_end_is_independent_of_mux_offset_and_audio_tail(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            for label, extra in (("offset", ["-output_ts_offset", "5"]),
+                                 ("tail", ["-f", "lavfi", "-i", "sine=duration=5", "-c:a", "pcm_s16le"])):
+                with self.subTest(label=label):
+                    clip = root / (label + ".mkv")
+                    subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i",
+                                    "color=blue:s=64x64:r=2:d=2", *extra, "-c:v", "ffv1", str(clip)], check=True)
+                    out = root / (label + "-end")
+                    cmd = [sys.executable, str(CLI), "prepare", str(clip), "--ocr-language", "none",
+                           "--no-transcript"]
+                    subprocess.run([*cmd, "--start", "1.8", "--end", "5", "--out", str(out)],
+                                   check=True, capture_output=True)
+                    manifest = json.loads((out / "manifest.json").read_text())
+                    self.assertEqual(manifest["range"]["end"], 2.0)
+                    self.assertEqual([f["time"] for f in manifest["frames"]], [1.5])
+                    rejected = subprocess.run([*cmd, "--start", "4", "--end", "5", "--out", str(root / "past")],
+                                              capture_output=True, text=True)
+                    self.assertNotEqual(rejected.returncode, 0)
+                    self.assertIn("outside the video", rejected.stderr)
+                    self.assertFalse((root / "past").exists())
+
     def test_range_between_frames_keeps_displayed_frame_and_original_timestamp(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)

@@ -105,10 +105,17 @@ def probe(media):
     video_origin = float(video_start) if video_start not in (None, "N/A") else container_origin
     start_delay = max(0, video_origin - container_origin)
     video_duration = video.get("duration")
-    container_duration = container.get("duration")
     duration = float(video_duration) if video_duration not in (None, "N/A") else 0.0
-    if duration <= 0 and container_duration not in (None, "N/A"):
-        duration = float(container_duration) - start_delay
+    if duration <= 0:
+        # Matroska often reports only a container end, including its timestamp offset
+        # and any audio after the final image. Measure the selected video stream.
+        result = run(["ffprobe", "-v", "error", "-select_streams", str(video["index"]),
+                      "-show_entries", "packet=pts,duration", "-of", "json", str(media)])
+        packets = [p for p in json.loads(result.stdout).get("packets", []) if "pts" in p]
+        if packets:
+            last_tick = max(p["pts"] + (p.get("duration") or 0) for p in packets)
+            first_tick = min(p["pts"] for p in packets)
+            duration = float((last_tick - first_tick) * Fraction(video["time_base"]))
     if duration <= 0 or not math.isfinite(duration):
         raise ReviewError("Could not determine video duration.")
     audio = next((s for s in data["streams"] if s["codec_type"] == "audio"), None)
